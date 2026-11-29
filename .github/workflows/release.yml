@@ -1,0 +1,103 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - '[0-9]*.[0-9]*.[0-9]*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to release, e.g. 0.2.1'
+        required: true
+        type: string
+      publish_npm:
+        description: 'Publish to npm via Trusted Publishing (OIDC)'
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  github-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+
+      - name: Verify tag matches package.json
+        env:
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          if [ "${TAG_NAME#v}" != "$PKG_VERSION" ]; then
+            echo "Tag $TAG_NAME does not match package.json version $PKG_VERSION"
+            exit 1
+          fi
+          echo "TAG_NAME=$TAG_NAME" >> "$GITHUB_ENV"
+          echo "PKG_VERSION=$PKG_VERSION" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run typecheck, tests, and build
+        run: pnpm check
+
+      - name: Pack tarball and SHA256
+        run: |
+          mkdir -p release-assets
+          pnpm pack --pack-destination release-assets
+          (cd release-assets && sha256sum dsh-market-radar-*.tgz > SHA256SUMS.txt)
+
+      - name: Upload release assets artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-tarball
+          path: release-assets/*
+          retention-days: 7
+
+      - name: Publish or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" release-assets/*.tgz release-assets/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG_NAME" release-assets/*.tgz release-assets/SHA256SUMS.txt --title "行情雷达 $PKG_VERSION" --generate-notes
+          fi
+
+  publish-npm:
+    runs-on: ubuntu-latest
+    needs: github-release
+    if: ${{ github.event_name == 'push' || inputs.publish_npm }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download release tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: release-tarball
+          path: release-assets
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Upgrade npm for Trusted Publishing
+        run: npm install -g npm@latest
+
+      - name: Publish to npm with provenance
+        run: npm publish release-assets/dsh-market-radar-*.tgz --provenance --access public
