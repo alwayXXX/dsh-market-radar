@@ -15,7 +15,8 @@ export function PriceChart({ series, instrument }: { series: PriceSeries; instru
     const x = (time: number) => 12 + (time - begin) / (end - begin) * 596
     const y = (price: number) => 14 + (max - price) / (max - min) * 170
     const path = points.map((p, index) => `${index === 0 || p.breakBefore ? 'M' : 'L'}${x(p.time).toFixed(2)},${y(p.price).toFixed(2)}`).join(' ')
-    return { min, max, x, y, path }
+    const isolated = points.filter((p, index) => (index === 0 || p.breakBefore) && (index === points.length - 1 || points[index + 1].breakBefore))
+    return { min, max, x, y, path, isolated }
   }, [points, series.previousClose])
   if (!points.length || !geometry) return <div className="mr-chart-empty">暂无走势数据<span>{series.error ?? (series.coverage === 'sampled' ? '行情更新后会记录有效采样。' : '此时间范围没有可用历史数据。')}</span></div>
   const index = Math.min(hover ?? points.length - 1, points.length - 1)
@@ -32,6 +33,7 @@ export function PriceChart({ series, instrument }: { series: PriceSeries; instru
       e.preventDefault(); setHover(Math.max(0, Math.min(points.length - 1, index + (e.key === 'ArrowLeft' ? -1 : 1))))
     }} onMouseLeave={() => setHover(null)} onMouseMove={e => {
       const box = e.currentTarget.getBoundingClientRect()
+      if (!box.width) return
       const ratio = Math.max(0, Math.min(1, ((e.clientX - box.left) / box.width * 620 - 12) / 596))
       const target = points[0].time + ratio * (points.at(-1)!.time - points[0].time)
       let lo = 0, hi = points.length - 1
@@ -42,7 +44,7 @@ export function PriceChart({ series, instrument }: { series: PriceSeries; instru
       {[0, 1, 2, 3].map(n => <line key={n} x1="12" x2="608" y1={14 + n * 170 / 3} y2={14 + n * 170 / 3} className="mr-chart-grid"/>)}
       {series.previousClose !== null && <line x1="12" x2="608" y1={geometry.y(series.previousClose)} y2={geometry.y(series.previousClose)} className="mr-chart-close"/>}
       <path d={geometry.path} className="mr-chart-line"/>
-      {points.length === 1 && <circle cx={geometry.x(points[0].time)} cy={geometry.y(points[0].price)} r="3" className="mr-chart-dot"/>}
+      {geometry.isolated.map(p => <circle key={p.time} cx={geometry.x(p.time)} cy={geometry.y(p.price)} r="3" className="mr-chart-dot"/>)}
       {hover !== null && <><line x1={geometry.x(point.time)} x2={geometry.x(point.time)} y1="10" y2="188" className="mr-chart-cursor"/><circle cx={geometry.x(point.time)} cy={geometry.y(point.price)} r="4" className="mr-chart-dot"/></>}
     </svg>
     <div className="mr-chart-axis">{ticks.map((stamp, n) => <span key={n}>{axisTime(stamp)}</span>)}</div>

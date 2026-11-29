@@ -73,6 +73,10 @@ test('Yahoo verifies identity, USD and timezone, and preserves missing 5 minute 
   result.chart.result[0].meta.currency = 'USD'; result.chart.result[0].meta.dataGranularity = '1mo'
   assert.equal(parseYahooSeries(result, 'VOO', false).length, 0)
   assert.equal(yahooSymbol(us), 'VOO'); assert.equal(yahooSymbol(instrumentFor('us', '.INX')), '^GSPC')
+  assert.equal(yahooSymbol(instrumentFor('us', '.DJI')), '^DJI')
+  assert.equal(yahooSymbol(instrumentFor('us', '.IXIC')), '^IXIC')
+  assert.equal(yahooSymbol(instrumentFor('us', '.NDX')), '^NDX')
+  assert.equal(yahooSymbol(instrumentFor('us', 'BRK.B')), 'BRK-B')
   assert.equal(yahooSymbol(instrumentFor('us', '.OTHER')), null)
   const historical = { chart: { result: [{ meta: { symbol: '^GSPC', currency: 'USD', exchangeTimezoneName: 'America/New_York', dataGranularity: '1d' }, timestamp: [-1325583000], indicators: { quote: [{ close: [17.66] }] } }] } }
   assert.ok(parseYahooSeries(historical, '^GSPC', true)[0].time < 0)
@@ -116,4 +120,106 @@ test('engine caches each range independently and never substitutes samples for l
     assert.equal(unavailable.previousClose, null); assert.equal(calls, 2)
     await assert.rejects(() => engine.series(id, 'bad' as never), /时间范围/)
   } finally { engine.dispose() }
+})
+
+test('gold daily history reuses one full fetch across ranges and sampled 1d series stay fresh', async () => {
+  let goldCalls = 0
+  const xau = instrumentFor('gold', 'XAU')
+  const au = instrumentFor('gold', 'AU9999')
+  const fetcher: typeof fetch = async () => {
+    goldCalls++
+    return new Response('var _data=([{"date":"2026-11-13","close":"3879.92"},{"date":"2025-11-13","close":"2600.00"}]);')
+  }
+  const provider = new PublicMarketProvider(fetcher, () => at('20261116120000'))
+  const oneMonth = await provider.history(xau, '1m', AbortSignal.timeout(5000))
+  const max = await provider.history(xau, 'max', AbortSignal.timeout(5000))
+  assert.equal(goldCalls, 1)
+  assert.equal(oneMonth.points.length, 1)
+  assert.equal(max.points.length, 2)
+
+  let time = at('20261116100000')
+  let price = 830
+  const cfg = defaultConfig()
+  const store: ConfigStore = { async load() { return { config: cfg } }, async save() {} }
+  const engine = new RadarEngine(store, {
+    quotes: async list => list.map(i => ({ instrument: i, price, previousClose: 825, change: price - 825, changePercent: (price - 825) / 825 * 100, source: '新浪财经', asOf: new Date(time).toISOString(), receivedAt: new Date(time).toISOString(), status: 'live' })),
+    series: async () => [],
+  }, () => time)
+  try {
+    await engine.refresh(true)
+    const first = await engine.series(au.id, '1d')
+    assert.equal(first.points.length, 1)
+    time += 15_000; price = 832
+    await engine.refresh(true)
+    const second = await engine.series(au.id, '1d')
+    assert.equal(second.points.length, 2)
+    assert.equal(second.points[1].price, 832)
+  } finally { engine.dispose() }
+})
+
+test('engine deduplicates concurrent series fetches and only sends Sina Referer to Sina hosts', async () => {
+  const referers = new Map<string, string | undefined>()
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = new URL(String(input))
+    const headers = new Headers(init?.headers)
+    referers.set(url.hostname, headers.get('Referer') ?? undefined)
+    if (url.hostname === 'hq.sinajs.cn') return new Response('var hq_str_hf_XAU="3880,0,3880,3880,3890,3870,10:00:00,3879,3875,0,0,0,2026-11-16,伦敦金";')
+    return new Response(JSON.stringify({ code: 0, data: { sh600519: { data: { date: '20261116', data: ['1000 101 0'] } } } }))
+  }
+  const provider = new PublicMarketProvider(fetcher, () => at('20261116120000'))
+  await provider.quotes([instrumentFor('gold', 'XAU')], AbortSignal.timeout(5000))
+  await provider.series(cn, AbortSignal.timeout(5000))
+  assert.equal(referers.get('hq.sinajs.cn'), 'https://finance.sina.com.cn/')
+  assert.equal(referers.get('web.ifzq.gtimg.cn'), undefined)
+
+  let seriesCalls = 0
+  let release: () => void = () => {}
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const cfg = defaultConfig()
+  const engine = new RadarEngine({ async load() { return { config: cfg } }, async save() {} }, {
+    quotes: async () => [],
+    series: async () => [],
+    history: async () => { seriesCalls++; await gate; return { points: [{ time: at('20261113000000'), price: 100 }], source: 'test', granularity: 'daily' } },
+  }, () => at('20261116120000'))
+  try {
+    const a = engine.series(cfg.instruments[0].id, '1y')
+    const b = engine.series(cfg.instruments[0].id, '1y')
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(seriesCalls, 1)
+    release()
+    const [ra, rb] = await Promise.all([a, b])
+    assert.deepEqual(ra, rb)
+    assert.notEqual(ra, rb)
+  } finally { engine.dispose() }
+})
+
+test('gold daily loader skips caching empty responses and sends source-specific Referer headers', async () => {
+  const referers = new Map<string, string>()
+  let xauCalls = 0
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = String(input)
+    const host = new URL(url).hostname
+    const header = new Headers(init?.headers).get('Referer')
+    if (header) referers.set(host, header)
+    if (host === 'stock2.finance.sina.com.cn') {
+      xauCalls++
+      const body = xauCalls === 1 ? '/* empty */' : 'var _data=([{"date":"2026-11-13","close":"3879.92"}]);'
+      return new Response(body)
+    }
+    return new Response(JSON.stringify({ time: [['2026-11-13', 847.8, 837.55, 829.98, 857.8]] }))
+  }
+  const provider = new PublicMarketProvider(fetcher, () => at('20261116120000'))
+  const xau = instrumentFor('gold', 'XAU')
+  const au = instrumentFor('gold', 'AU9999')
+
+  const empty = await provider.history(xau, '1y', AbortSignal.timeout(5000))
+  assert.equal(empty.points.length, 0)
+  const recovered = await provider.history(xau, '1y', AbortSignal.timeout(5000))
+  assert.equal(xauCalls, 2)
+  assert.deepEqual(recovered.points.map(p => p.price), [3879.92])
+
+  const auHistory = await provider.history(au, '1y', AbortSignal.timeout(5000))
+  assert.deepEqual(auHistory.points.map(p => p.price), [837.55])
+  assert.equal(referers.get('stock2.finance.sina.com.cn'), 'https://finance.sina.com.cn/')
+  assert.equal(referers.get('www.sge.com.cn'), 'https://www.sge.com.cn/')
 })

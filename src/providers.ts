@@ -149,10 +149,13 @@ export function parseSgeDaily(raw: unknown): PricePoint[] {
     return time !== null && price !== null ? [{ time, price }] : []
   })
 }
+const YAHOO_INDEX: Record<string, string> = { '.INX': '^GSPC', '.DJI': '^DJI', '.IXIC': '^IXIC', '.NDX': '^NDX' }
 export function yahooSymbol(i: Instrument): string | null {
   if (i.market !== 'us') return null
-  if (i.symbol === '.INX') return '^GSPC'
-  return /^[A-Z][A-Z0-9-]*$/.test(i.symbol) ? i.symbol : null
+  if (Object.hasOwn(YAHOO_INDEX, i.symbol)) return YAHOO_INDEX[i.symbol]
+  if (/^[A-Z][A-Z0-9-]*$/.test(i.symbol)) return i.symbol
+  if (/^[A-Z][A-Z0-9-]*\.[A-Z]{1,3}$/.test(i.symbol)) return i.symbol.replace('.', '-')
+  return null
 }
 export function parseYahooSeries(raw: unknown, symbol: string, daily: boolean): PricePoint[] {
   const result = (raw as { chart?: { result?: Array<{ meta?: { symbol?: string; currency?: string; exchangeTimezoneName?: string; dataGranularity?: string }; timestamp?: unknown[]; indicators?: { quote?: Array<{ close?: unknown[] }> } }> } })?.chart?.result?.[0]
@@ -177,10 +180,14 @@ export interface MarketProvider {
   history?(instrument: Instrument, range: Exclude<ChartRange, '1d'>, signal: AbortSignal): Promise<HistoricalSeries>
 }
 export class PublicMarketProvider implements MarketProvider {
+  private goldDaily = new Map<string, { points: PricePoint[]; at: number }>()
+  private goldDailyPending = new Map<string, Promise<PricePoint[]>>()
   constructor(private fetcher: typeof fetch = fetch, private now: () => number = Date.now) {}
   private async text(url: string, signal: AbortSignal, body?: string, maxBytes = 2_000_000): Promise<string> {
-    if (!NETWORK_DOMAINS.includes(new URL(url).hostname)) throw new Error('行情地址不在允许列表')
-    const response = await this.fetcher(url, { method: body === undefined ? 'GET' : 'POST', body, headers: { Referer: url.includes('sge.com.cn') ? 'https://www.sge.com.cn/' : 'https://finance.sina.com.cn/', 'User-Agent': 'DSH-Market-Radar/0.1', ...(body === undefined ? {} : { 'Content-Type': 'application/x-www-form-urlencoded' }) }, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]), redirect: 'error' })
+    const hostname = new URL(url).hostname
+    if (!NETWORK_DOMAINS.includes(hostname)) throw new Error('行情地址不在允许列表')
+    const referer = hostname === 'www.sge.com.cn' ? 'https://www.sge.com.cn/' : hostname.endsWith('.sinajs.cn') || hostname.endsWith('.sina.com.cn') ? 'https://finance.sina.com.cn/' : undefined
+    const response = await this.fetcher(url, { method: body === undefined ? 'GET' : 'POST', body, headers: { ...(referer ? { Referer: referer } : {}), 'User-Agent': 'DSH-Market-Radar/0.2', ...(body === undefined ? {} : { 'Content-Type': 'application/x-www-form-urlencoded' }) }, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]), redirect: 'error' })
     if (!response.ok) throw new Error(`行情服务暂不可用（HTTP ${response.status}）`)
     const reader = response.body?.getReader()
     if (!reader) throw new Error('行情服务返回空响应')
@@ -198,7 +205,7 @@ export class PublicMarketProvider implements MarketProvider {
     const bytes = new Uint8Array(length)
     let offset = 0
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
-    const utf8 = /utf-?8/i.test(response.headers.get('content-type') ?? '') || /(?:yahoo|sge)\.com/.test(new URL(url).hostname)
+    const utf8 = /utf-?8/i.test(response.headers.get('content-type') ?? '') || /(?:yahoo|sge)\.com/.test(hostname)
     return new TextDecoder(utf8 ? 'utf-8' : 'gb18030').decode(bytes)
   }
   async quotes(instruments: Instrument[], signal: AbortSignal): Promise<Quote[]> {
@@ -207,7 +214,7 @@ export class PublicMarketProvider implements MarketProvider {
     const query = gold ? instruments.map(i => i.symbol === 'XAU' ? 'hf_XAU' : 'gds_AU9999').join(',') : instruments.map(tencentCode).join(',')
     const url = gold ? `https://hq.sinajs.cn/list=${query}` : `https://qt.gtimg.cn/q=${query}`
     const body = await this.text(url, signal)
-    return gold ? parseSina(body, instruments) : parseTencent(body, instruments)
+    return gold ? parseSina(body, instruments, this.now()) : parseTencent(body, instruments, this.now())
   }
   async series(i: Instrument, signal: AbortSignal): Promise<PricePoint[]> {
     if (i.market === 'gold') {
@@ -218,6 +225,29 @@ export class PublicMarketProvider implements MarketProvider {
     const text = await this.text(`https://web.ifzq.gtimg.cn/appstock/app/${method}/query?code=${tencentCode(i)}`, signal)
     return parseTencentSeries(JSON.parse(text), i).filter(p => p.time <= this.now())
   }
+  private async loadGoldDaily(symbol: string, range: Exclude<ChartRange, '1d'>, signal: AbortSignal): Promise<PricePoint[]> {
+    const ttl = range === '5d' ? 60_000 : 600_000
+    const cached = this.goldDaily.get(symbol)
+    if (cached && this.now() - cached.at < ttl) return cached.points
+    let request = this.goldDailyPending.get(symbol)
+    if (!request) {
+      request = (async () => {
+        if (symbol === 'XAU') {
+          const body = await this.text('https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_data=/GlobalFuturesService.getGlobalFuturesDailyKLine?symbol=XAU', signal)
+          return parseSinaGoldDaily(body)
+        }
+        const body = await this.text('https://www.sge.com.cn/graph/Dailyhq', signal, 'instid=Au99.99')
+        return parseSgeDaily(JSON.parse(body))
+      })().then(points => {
+        if (points.length) this.goldDaily.set(symbol, { points, at: this.now() })
+        return points
+      }).finally(() => {
+        if (this.goldDailyPending.get(symbol) === request) this.goldDailyPending.delete(symbol)
+      })
+      this.goldDailyPending.set(symbol, request)
+    }
+    return request
+  }
   async history(i: Instrument, range: Exclude<ChartRange, '1d'>, signal: AbortSignal): Promise<HistoricalSeries> {
     if (i.market === 'cn') {
       if (range === '5d') {
@@ -226,13 +256,14 @@ export class PublicMarketProvider implements MarketProvider {
       }
       const count = range === 'max' ? 2000 : range === '5y' ? 1500 : 320
       const all: PricePoint[] = []
-      let end = '', partial = false
+      let end = '', partial = false, earliest = Infinity
       for (let page = 0; page < (range === 'max' ? 8 : 1); page++) {
         try {
           const raw = await this.text(`https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${tencentCode(i)},day,,${end},${count},none`, signal)
           const points = sanitizePoints(parseTencentDaily(JSON.parse(raw), i), 8 * DAY, 30_000)
           if (!points.length) { if (page > 0) partial = true; break }
-          if (all.length && points[0].time >= Math.min(...all.map(p => p.time))) { partial = true; break }
+          if (points[0].time >= earliest) { partial = true; break }
+          earliest = points[0].time
           all.push(...points)
           if (range !== 'max' || points.length < count) break
           if (page === 7) { partial = true; break }
@@ -255,12 +286,9 @@ export class PublicMarketProvider implements MarketProvider {
       const parsed = parseYahooSeries(JSON.parse(raw), symbol, daily)
       return { points: daily ? selectDailyRange(parsed, range, 'America/New_York', this.now()) : parsed.filter(p => p.time <= this.now()), source: 'Yahoo Finance', granularity: daily ? 'daily' : 'five-minute', note: daily ? '日线 close · 复权口径以来源为准；当日数据可能未收盘' : '最近 5 个交易日 · 5 分钟采样' }
     }
-    if (i.symbol === 'XAU') {
-      const body = await this.text('https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_data=/GlobalFuturesService.getGlobalFuturesDailyKLine?symbol=XAU', signal)
-      return { points: selectDailyRange(parseSinaGoldDaily(body), range, 'Asia/Shanghai', this.now()), source: '新浪财经 XAU', granularity: 'daily', note: '日线收盘点；当日数据可能未收盘' }
-    }
-    const body = await this.text('https://www.sge.com.cn/graph/Dailyhq', signal, 'instid=Au99.99')
-    return { points: selectDailyRange(parseSgeDaily(JSON.parse(body)), range, 'Asia/Shanghai', this.now()), source: '上海黄金交易所 Au99.99', granularity: 'daily', note: '日线收盘点；当日数据可能未收盘' }
+    const points = await this.loadGoldDaily(i.symbol, range, signal)
+    const source = i.symbol === 'XAU' ? '新浪财经 XAU' : '上海黄金交易所 Au99.99'
+    return { points: selectDailyRange(points, range, 'Asia/Shanghai', this.now()), source, granularity: 'daily', note: '日线收盘点；当日数据可能未收盘' }
   }
   async resolve(market: Market, symbol: string, signal: AbortSignal): Promise<Instrument> {
     const instrument = instrumentFor(market, symbol)
@@ -269,6 +297,6 @@ export class PublicMarketProvider implements MarketProvider {
     return q.instrument
   }
 }
-export function sampledSeries(i: Instrument, points: PricePoint[], quote?: Quote): PriceSeries {
-  return { instrumentId: i.id, range: '1d', points: sanitizePoints(points), previousClose: quote?.previousClose ?? null, source: quote?.source ?? '运行期间采样', coverage: 'sampled', granularity: 'sampled', updatedAt: new Date().toISOString() }
+export function sampledSeries(i: Instrument, points: PricePoint[], quote?: Quote, now = Date.now()): PriceSeries {
+  return { instrumentId: i.id, range: '1d', points: sanitizePoints(points), previousClose: quote?.previousClose ?? null, source: quote?.source ?? '运行期间采样', coverage: 'sampled', granularity: 'sampled', updatedAt: new Date(now).toISOString() }
 }

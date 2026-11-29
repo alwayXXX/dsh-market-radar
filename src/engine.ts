@@ -7,13 +7,14 @@ import { MarketEventPreviewer, type EventLlm } from './market-event-preview.ts'
 import { EconomicIndicatorsFeed } from './economic-indicators.ts'
 import { PublicMarketProvider, sampledSeries, sanitizePoints, type MarketProvider } from './providers.ts'
 import type { ConfigStore } from './storage.ts'
-import type { ChartRange, EconomicIndicatorId, Market, PricePoint, PriceSeries, RadarConfig, RadarSnapshot } from './types.ts'
+import type { ChartRange, EconomicIndicatorId, Instrument, Market, PricePoint, PriceSeries, RadarConfig, RadarSnapshot } from './types.ts'
 
 export class RadarEngine {
   private state: RadarSnapshot = { config: defaultConfig(), quotes: {}, alerts: [], alertsRevision: 0, alertsEpoch: randomUUID(), errors: {}, updatedAt: new Date(0).toISOString() }
   private alertEngine = new AlertEngine()
   private samples = new Map<string, PricePoint[]>()
   private history = new Map<string, { series: PriceSeries; at: number }>()
+  private seriesPending = new Map<string, Promise<PriceSeries>>()
   private clients = new Map<string, number>()
   private failures = new Map<Market, { count: number; next: number }>()
   private timer?: ReturnType<typeof setTimeout>
@@ -22,6 +23,9 @@ export class RadarEngine {
   private eventPreviewer = new MarketEventPreviewer(this.marketEventFeed, this.controller.signal)
   private economicFeed = new EconomicIndicatorsFeed(this.controller.signal)
   private inFlight?: Promise<RadarSnapshot>
+  private inFlightForce = false
+  private inFlightInstrumentsKey = ''
+  private queuedForceRefresh?: Promise<RadarSnapshot>
   private mutation: Promise<unknown> = Promise.resolve()
   private disposed = false
   private readonly ready: Promise<void>
@@ -117,11 +121,26 @@ export class RadarEngine {
     if (changed) this.state.alertsRevision!++
     return this.snapshot()
   }
+  private instrumentsKey(): string { return this.state.config.instruments.map(i => i.id).join(',') }
   async refresh(force = false): Promise<RadarSnapshot> {
     await this.ready
     if (this.disposed) return this.snapshot()
-    if (this.inFlight) return this.inFlight
-    this.inFlight = this.fetchQuotes(force).finally(() => { this.inFlight = undefined })
+    if (this.inFlight) {
+      if (force && (!this.inFlightForce || this.inFlightInstrumentsKey !== this.instrumentsKey())) {
+        return this.queuedForceRefresh ??= this.inFlight.then(
+          () => { this.queuedForceRefresh = undefined; return this.refresh(true) },
+          () => { this.queuedForceRefresh = undefined; return this.refresh(true) },
+        )
+      }
+      return this.inFlight
+    }
+    this.inFlightForce = force
+    this.inFlightInstrumentsKey = this.instrumentsKey()
+    this.inFlight = this.fetchQuotes(force).finally(() => {
+      this.inFlight = undefined
+      this.inFlightForce = false
+      this.inFlightInstrumentsKey = ''
+    })
     return this.inFlight
   }
   private async fetchQuotes(force: boolean): Promise<RadarSnapshot> {
@@ -177,8 +196,17 @@ export class RadarEngine {
     if (!i) throw new Error('标的不在自选中')
     const key = `${id}|${range}`
     const cached = this.history.get(key)
-    if (cached && this.now() - cached.at < (range === '1d' || range === '5d' ? 60_000 : 600_000)) return structuredClone(cached.series)
-    const fallback = sampledSeries(i, this.samples.get(id) ?? [], this.state.quotes[id])
+    if (cached && cached.series.coverage !== 'sampled' && this.now() - cached.at < (range === '1d' || range === '5d' ? 60_000 : 600_000)) return structuredClone(cached.series)
+    const pending = this.seriesPending.get(key)
+    if (pending) return pending.then(result => structuredClone(result))
+    const request = this.loadSeries(i, id, range, key).finally(() => {
+      if (this.seriesPending.get(key) === request) this.seriesPending.delete(key)
+    })
+    this.seriesPending.set(key, request)
+    return request.then(result => structuredClone(result))
+  }
+  private async loadSeries(i: Instrument, id: string, range: ChartRange, key: string): Promise<PriceSeries> {
+    const fallback = sampledSeries(i, this.samples.get(id) ?? [], this.state.quotes[id], this.now())
     try {
       let series: PriceSeries
       if (range === '1d') {
@@ -189,7 +217,7 @@ export class RadarEngine {
         const data = await this.provider.history(i, range, this.controller.signal)
         series = { ...fallback, range, points: data.points, previousClose: null, coverage: 'provider', source: data.source, granularity: data.granularity, note: data.note, ...(!data.points.length ? { error: '该时间范围暂无可用数据' } : {}) }
       }
-      if (!this.disposed && this.state.config.instruments.some(item => item.id === id)) this.history.set(key, { at: this.now(), series })
+      if (!this.disposed && series.coverage !== 'sampled' && this.state.config.instruments.some(item => item.id === id)) this.history.set(key, { at: this.now(), series })
       return series
     } catch (error) {
       if (range === '1d') return { ...fallback, error: '历史走势暂不可用，显示已采样区间' }
@@ -200,6 +228,6 @@ export class RadarEngine {
     this.disposed = true
     this.controller.abort()
     clearTimeout(this.timer)
-    this.clients.clear(); this.samples.clear(); this.history.clear(); this.alertEngine.reset()
+    this.clients.clear(); this.samples.clear(); this.history.clear(); this.seriesPending.clear(); this.alertEngine.reset()
   }
 }

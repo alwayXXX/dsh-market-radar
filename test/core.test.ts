@@ -2,10 +2,10 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { defaultConfig, instrumentFor, validateConfig } from '../src/config.ts'
 import { sourceTime, quoteStatus, scheduledClosed } from '../src/market-time.ts'
-import { parseTencent, parseSina, parseGoldSeries, parseTencentSeries, sanitizePoints } from '../src/providers.ts'
+import { parseTencent, parseSina, parseGoldSeries, parseTencentSeries, PublicMarketProvider, sanitizePoints } from '../src/providers.ts'
 import { AlertEngine } from '../src/alerts.ts'
 import { RadarEngine } from '../src/engine.ts'
-import { formatPrice, quoteTooltip, snapshotText } from '../src/snapshot.ts'
+import { formatPrice, formatQuoteTime, quoteTooltip, snapshotText } from '../src/snapshot.ts'
 import type { AlertRule, Instrument, Quote, RadarConfig } from '../src/types.ts'
 import type { ConfigStore } from '../src/storage.ts'
 
@@ -78,6 +78,19 @@ test('recurring trading hours handle A-share lunch, US DST, and gold cross-midni
   const au = instrumentFor('gold', 'AU9999')
   assert.equal(scheduledClosed(au, Date.parse('2026-11-13T17:00:00Z')), false)
   assert.equal(scheduledClosed(au, Date.parse('2026-11-15T17:00:00Z')), true)
+  // XAU follows New York DST and has a daily 17:00-18:00 ET maintenance break.
+  assert.equal(scheduledClosed(gold, Date.parse('2026-07-05T22:30:00Z')), false, 'XAU opens Sun 18:30 EDT (Mon 06:30 CST)')
+  assert.equal(scheduledClosed(gold, Date.parse('2026-07-06T21:30:00Z')), true, 'XAU closes during daily 17:00-18:00 EDT break')
+  assert.equal(scheduledClosed(gold, Date.parse('2026-11-15T22:30:00Z')), true, 'XAU is closed at Sun 17:30 EST in winter')
+  assert.equal(scheduledClosed(gold, Date.parse('2026-11-15T23:30:00Z')), false, 'XAU opens at Sun 18:30 EST in winter')
+  assert.equal(scheduledClosed(gold, Date.parse('2026-11-15T22:59:00Z')), true, 'XAU is still closed at Sun 17:59 EST')
+  assert.equal(scheduledClosed(gold, Date.parse('2026-11-15T23:00:00Z')), false, 'XAU opens at Sun 18:00 EST')
+  assert.equal(scheduledClosed(gold, Date.parse('2026-11-16T22:00:00Z')), true, 'XAU enters daily break at Mon 17:00 EST')
+  assert.equal(scheduledClosed(gold, Date.parse('2026-11-16T22:59:00Z')), true, 'XAU stays closed at Mon 17:59 EST')
+  assert.equal(scheduledClosed(gold, Date.parse('2026-11-16T23:00:00Z')), false, 'XAU reopens at Mon 18:00 EST')
+  assert.equal(scheduledClosed(gold, Date.parse('2026-11-20T21:59:00Z')), false, 'XAU remains open at Fri 16:59 EST')
+  assert.equal(scheduledClosed(gold, Date.parse('2026-11-20T22:00:00Z')), true, 'XAU closes from Fri 17:00 EST')
+  assert.equal(scheduledClosed(gold, Date.parse('2026-11-20T22:30:00Z')), true, 'XAU closes from Fri 17:00 EST')
 })
 test('minute parsers handle JSONP as data, deduplicate and preserve missing intervals', () => {
   const body = '/*<script>ignored</script>*/var _data=({"minLine_1d":[["10:00","101","0","0","0","2026-11-16 10:00:00"],["10:09","102","0","0","0","2026-11-16 10:09:00"]]});'
@@ -288,4 +301,51 @@ test('invalid rule import cannot write a dangling alert or change gold currency'
   c.instruments[0].currency = 'CNY'
   const result = validateConfig(c)
   assert.equal(result.instruments[0].currency, 'USD')
+})
+
+test('forced refresh after saving a new symbol is not swallowed by an in-flight background poll', async () => {
+  let release: () => void = () => {}
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let calls = 0
+  const e = new RadarEngine(memoryStore(), {
+    quotes: async list => {
+      if (++calls <= 3) await gate
+      return list.map(i => quote(101, now, i))
+    },
+    series: async () => [],
+  }, () => now)
+  try {
+    const background = e.refresh()
+    await new Promise(resolve => setImmediate(resolve))
+    const cfg = (await e.snapshot()).config
+    cfg.instruments.push(cn)
+    await e.save(cfg)
+    const forced = e.refresh(true)
+    release()
+    await background
+    const latest = await forced
+    assert.ok(latest.quotes[cn.id], 'forced refresh fetches newly added instrument')
+  } finally { e.dispose() }
+})
+
+test('PublicMarketProvider.quotes uses the injected clock for receivedAt and status', async () => {
+  const customNow = Date.parse('2026-11-16T02:00:30Z')
+  const provider = new PublicMarketProvider(async () => new Response(tencentRow('sh600519', '贵州茅台', '103', '20261116100000')), () => customNow)
+  const [q] = await provider.quotes([cn], AbortSignal.timeout(5000))
+  assert.equal(q.receivedAt, new Date(customNow).toISOString())
+  assert.equal(q.status, 'live')
+
+  const goldNow = Date.parse('2026-11-16T02:00:45Z')
+  const goldProvider = new PublicMarketProvider(async () => new Response('var hq_str_hf_XAU="2600,0,2600,2601,2610,2590,10:00:00,2595,2590,0,0,0,2026-11-16,伦敦金";'), () => goldNow)
+  const [gq] = await goldProvider.quotes([gold], AbortSignal.timeout(5000))
+  assert.equal(gq.receivedAt, new Date(goldNow).toISOString())
+  assert.equal(gq.status, 'live')
+})
+
+test('formatQuoteTime formats market local timezone labels and handles missing/invalid timestamps', () => {
+  assert.equal(formatQuoteTime(us, '2026-11-16T15:00:00.000Z'), '2026/11/16 10:00:00（纽约时间）')
+  assert.equal(formatQuoteTime(cn, '2026-11-16T02:00:00.000Z'), '2026/11/16 10:00:00（北京时间）')
+  assert.equal(formatQuoteTime(gold, '2026-11-16T02:00:00.000Z'), '2026/11/16 10:00:00（北京时间）')
+  assert.equal(formatQuoteTime(us, null), null)
+  assert.equal(formatQuoteTime(us, 'not-a-date'), null)
 })

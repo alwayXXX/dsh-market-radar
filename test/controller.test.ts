@@ -104,3 +104,92 @@ test('a late response from the previous host does not restore old alerts', async
   release(old); await pending
   assert.deepEqual(controller.getSnapshot().snapshot.alerts, [])
 })
+
+test('identical poll snapshots skip re-renders and closed state avoids redundant visibility calls', async t => {
+  const { api } = apiFixture()
+  const visCalls: boolean[] = []
+  api.visibility = async (_id, open) => { visCalls.push(open) }
+  const controller = new RadarController(api)
+  t.after(() => controller.dispose())
+  let notifications = 0
+  const off = controller.subscribe(() => { notifications++ })
+  await controller.poll()
+  const afterFirst = notifications
+  assert.ok(afterFirst >= 1)
+  assert.deepEqual(visCalls, [])
+
+  await controller.poll()
+  assert.equal(notifications, afterFirst, 'unchanged poll snapshot does not trigger redundant subscriber notifications')
+
+  controller.setOpen(true)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(visCalls.at(-1), true)
+  controller.setOpen(false)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(visCalls.at(-1), false)
+  const beforeClosedPoll = visCalls.length
+  await controller.poll()
+  assert.equal(visCalls.length, beforeClosedPoll, 'closed state does not keep sending visibility(false)')
+  off()
+})
+
+test('open panel sends visibility(true) heartbeats on polls and serializes rapid open/close toggles', async t => {
+  const { api } = apiFixture()
+  const visCalls: boolean[] = []
+  const controller = new RadarController(api)
+  t.after(() => controller.dispose())
+
+  await controller.poll()
+  let releaseFirst!: () => void
+  const firstPending = new Promise<void>(resolve => { releaseFirst = resolve })
+  api.visibility = async (_id, open) => {
+    visCalls.push(open)
+    if (open && visCalls.length === 1) await firstPending
+  }
+  controller.setOpen(true)
+  controller.setOpen(false)
+  assert.deepEqual(visCalls, [true], 'second toggle waits for in-flight visibility RPC instead of overtaking it')
+  releaseFirst()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(visCalls, [true, false])
+
+  visCalls.length = 0
+  controller.setOpen(true)
+  await new Promise(resolve => setImmediate(resolve))
+  const afterOpen = visCalls.length
+  await controller.poll()
+  await controller.poll()
+  assert.equal(visCalls.length, afterOpen + 2)
+  assert.ok(visCalls.slice(-2).every(v => v === true), 'repeated polls emit visibility(true) heartbeats')
+})
+
+test('visibility RPC failure does not drop connection and failed visibility(false) retries on next poll', async t => {
+  const { api } = apiFixture()
+  const visCalls: boolean[] = []
+  let failVisibility = false
+  api.visibility = async (_id, open) => {
+    visCalls.push(open)
+    if (failVisibility) throw new Error('visibility rpc unavailable')
+  }
+  const controller = new RadarController(api)
+  t.after(() => controller.dispose())
+
+  await controller.poll()
+  controller.setOpen(true)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(controller.getSnapshot().connected, true)
+
+  failVisibility = true
+  controller.setOpen(false)
+  await new Promise(resolve => setImmediate(resolve))
+  await controller.poll()
+  assert.equal(controller.getSnapshot().connected, true, 'visibility failure must not mark snapshot disconnected')
+
+  failVisibility = false
+  const beforeRetry = visCalls.length
+  await controller.poll()
+  assert.equal(visCalls.length, beforeRetry + 1)
+  assert.equal(visCalls.at(-1), false, 'unacknowledged visibility(false) retries on next poll')
+  await controller.poll()
+  assert.equal(visCalls.length, beforeRetry + 1, 'no more visibility(false) calls once acknowledged')
+})

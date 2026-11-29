@@ -23,6 +23,9 @@ export class RadarController {
   private pendingSaves = 0
   private toggleSequence = 0
   private retiredAlertEpochs = new Set<string>()
+  private lastAckVisible = false
+  private visibilityInFlight: Promise<void> | null = null
+  private visibilityPending: { visible: boolean; forceHeartbeat: boolean } | null = null
   readonly clientId = `radar-${crypto.randomUUID()}`
   constructor(readonly api: RadarApi) {}
   getSnapshot = (): ViewState => this.state
@@ -33,6 +36,47 @@ export class RadarController {
     for (const listener of this.listeners) listener()
   }
   get hidden(): boolean { return this.state.localHidden ?? this.state.snapshot.config.hidden }
+  private syncVisibility(forceHeartbeat = false): Promise<void> {
+    if (this.stopped) return Promise.resolve()
+    const visible = this.state.open && !this.hidden
+    if (!visible && !this.lastAckVisible && !this.visibilityInFlight) return Promise.resolve()
+    if (this.visibilityInFlight) {
+      this.visibilityPending = { visible, forceHeartbeat: forceHeartbeat || (this.visibilityPending?.forceHeartbeat ?? false) }
+      return this.visibilityInFlight
+    }
+    this.visibilityInFlight = this.flushVisibility(visible, forceHeartbeat)
+    return this.visibilityInFlight
+  }
+  private async flushVisibility(visible: boolean, forceHeartbeat: boolean): Promise<void> {
+    let targetVisible = visible
+    let sendHeartbeat = forceHeartbeat
+    try {
+      while (!this.stopped) {
+        if ((!targetVisible && !this.lastAckVisible) || (targetVisible && this.lastAckVisible && !sendHeartbeat)) {
+          const skippedNext = this.visibilityPending
+          this.visibilityPending = null
+          if (!skippedNext) break
+          targetVisible = skippedNext.visible
+          sendHeartbeat = skippedNext.forceHeartbeat
+          continue
+        }
+        try {
+          await this.api.visibility(this.clientId, targetVisible)
+          this.lastAckVisible = targetVisible
+        } catch {
+          this.visibilityPending = null
+          break
+        }
+        const next = this.visibilityPending
+        this.visibilityPending = null
+        if (!next) break
+        targetVisible = next.visible
+        sendHeartbeat = next.forceHeartbeat
+      }
+    } finally {
+      this.visibilityInFlight = null
+    }
+  }
   private accept(snapshot: RadarSnapshot): void {
     if (snapshot.config.revision < this.state.snapshot.config.revision) return
     const currentEpoch = this.state.snapshot.alertsEpoch
@@ -41,20 +85,27 @@ export class RadarController {
       if (currentEpoch) this.retiredAlertEpochs.add(currentEpoch)
     }
     if (snapshot.alertsEpoch === this.state.snapshot.alertsEpoch && (snapshot.alertsRevision ?? 0) < (this.state.snapshot.alertsRevision ?? 0)) snapshot = { ...snapshot, alerts: this.state.snapshot.alerts, alertsRevision: this.state.snapshot.alertsRevision }
+    if (this.state.connected && JSON.stringify(this.state.snapshot) === JSON.stringify(snapshot)) return
     if (!this.state.connected) this.patch({ error: '' })
     this.patch({ snapshot, connected: true })
   }
   async poll(): Promise<void> {
     if (this.stopped || this.polling) return
+    clearTimeout(this.timer)
     this.polling = true
-    try { this.accept(await this.api.snapshot()); await this.api.visibility(this.clientId, this.state.open && !this.hidden) }
+    try { this.accept(await this.api.snapshot()) }
     catch (error) { this.patch({ connected: false, error: error instanceof Error ? error.message : '与行情服务的连接已中断' }) }
     finally {
+      await this.syncVisibility(true)
       this.polling = false
-      if (!this.stopped) this.timer = setTimeout(() => { void this.poll() }, 3000)
+      if (!this.stopped) this.timer = setTimeout(() => { void this.poll() }, this.hidden ? 15_000 : this.state.open ? 3_000 : 5_000)
     }
   }
-  setOpen(open: boolean): void { this.patch({ open, error: '', notice: '' }); void this.api.visibility(this.clientId, open && !this.hidden).catch(() => {}) }
+  setOpen(open: boolean): void {
+    this.patch({ open, error: '', notice: '' })
+    void this.syncVisibility().catch(() => {})
+    if (open && !this.hidden) void this.poll()
+  }
   async save(change: (config: RadarConfig) => void): Promise<void> {
     this.pendingSaves++
     this.patch({ busy: true, error: '' })
@@ -73,6 +124,8 @@ export class RadarController {
     const sequence = ++this.toggleSequence
     const hidden = !this.hidden
     this.patch({ localHidden: hidden, open: false, notice: '', error: '' })
+    void this.syncVisibility().catch(() => {})
+    if (!hidden) void this.poll()
     try { await this.save(config => { config.hidden = hidden }); if (sequence === this.toggleSequence) this.patch({ localHidden: null }) }
     catch { /* Stay locally hidden when persisting fails; the shortcut still restores it. */ }
   }
@@ -100,8 +153,16 @@ export class RadarController {
   insertDraft(text: string): boolean { return this.writer?.insert(text) ?? false }
   dispose(): void {
     this.stopped = true
+    this.visibilityPending = null
     clearTimeout(this.timer); clearTimeout(this.noticeTimer)
-    void this.api.visibility(this.clientId, false).catch(() => {})
+    if (this.lastAckVisible || this.visibilityInFlight) {
+      const sendClose = () => {
+        this.lastAckVisible = false
+        void this.api.visibility(this.clientId, false).catch(() => {})
+      }
+      if (this.visibilityInFlight) void this.visibilityInFlight.then(sendClose, sendClose)
+      else sendClose()
+    }
     this.listeners.clear(); this.writer = null
   }
 }

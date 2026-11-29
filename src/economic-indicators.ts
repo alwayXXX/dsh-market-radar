@@ -41,29 +41,47 @@ export function parseBlsIndicator(raw: string, id: EconomicIndicatorId, fetchedA
   return { id, period: latest, value: calculate(latest), previous: calculate(monthKey(year, month - 1)), history, fetchedAt }
 }
 
+const INDICATOR_IDS: EconomicIndicatorId[] = ['payroll', 'cpi']
+
 export class EconomicIndicatorsFeed {
   private pending?: Promise<EconomicIndicatorsResult>
-  private cached?: { value: EconomicIndicatorsResult; expires: number }
+  private cached = new Map<EconomicIndicatorId, { value: EconomicIndicator; expires: number }>()
 
   constructor(private signal: AbortSignal, private fetcher: typeof fetch = fetch, private now = Date.now) {}
 
   load(): Promise<EconomicIndicatorsResult> {
-    if (this.cached && this.now() < this.cached.expires) return Promise.resolve(this.cached.value)
+    const now = this.now()
+    const hit = INDICATOR_IDS.map(id => this.cached.get(id)).filter(entry => entry && now < entry.expires)
+    if (hit.length === INDICATOR_IDS.length) {
+      return Promise.resolve({ indicators: hit.map(entry => entry!.value), unavailable: [] })
+    }
     return this.pending ??= this.refresh().finally(() => { this.pending = undefined })
   }
 
   private async refresh(): Promise<EconomicIndicatorsResult> {
-    const ids: EconomicIndicatorId[] = ['payroll', 'cpi']
-    const fetchedAt = new Date(this.now()).toISOString()
-    const results = await Promise.allSettled(ids.map(async id => {
+    const now = this.now()
+    const missing = INDICATOR_IDS.filter(id => {
+      const entry = this.cached.get(id)
+      return !entry || now >= entry.expires
+    })
+    const fetchedAt = new Date(now).toISOString()
+    const results = await Promise.allSettled(missing.map(async id => {
       const url = `https://api.bls.gov/publicAPI/v1/timeseries/data/${SERIES[id]}`
       return parseBlsIndicator(await fetchFeed(this.fetcher, url, this.signal), id, fetchedAt)
     }))
+    const unavailableSet = new Set<EconomicIndicatorId>()
+    results.forEach((result, index) => {
+      const id = missing[index]
+      if (result.status === 'fulfilled') this.cached.set(id, { value: result.value, expires: this.now() + 4 * 3_600_000 })
+      else unavailableSet.add(id)
+    })
     const indicators: EconomicIndicator[] = []
     const unavailable: EconomicIndicatorId[] = []
-    results.forEach((result, index) => result.status === 'fulfilled' ? indicators.push(result.value) : unavailable.push(ids[index]))
-    const value = { indicators, unavailable }
-    this.cached = unavailable.length ? undefined : { value, expires: this.now() + 4 * 3_600_000 }
-    return value
+    for (const id of INDICATOR_IDS) {
+      const entry = this.cached.get(id)
+      if (entry && !unavailableSet.has(id)) indicators.push(entry.value)
+      else unavailable.push(id)
+    }
+    return { indicators, unavailable }
   }
 }

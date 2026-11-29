@@ -1,11 +1,15 @@
-import type { Quote } from './types.ts'
+import type { Instrument, Quote } from './types.ts'
 export const STATUS_LABEL = { live: '最新报价', closed: '常规休市时段', delayed: '报价已延迟', error: '连接失败', unknown: '状态未知' }
+export function formatQuoteTime(instrument: Instrument, asOf: string | null): string | null {
+  const stamp = asOf ? Date.parse(asOf) : NaN
+  if (!Number.isFinite(stamp)) return null
+  const zone = instrument.market === 'us' ? 'America/New_York' : 'Asia/Shanghai'
+  const formatted = new Intl.DateTimeFormat('zh-CN', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(stamp)
+  return `${formatted}${zone === 'America/New_York' ? '（纽约时间）' : '（北京时间）'}`
+}
 export function quoteTooltip(name: string, quote?: Quote, error?: string): string {
   if (!quote) return `${name} · ${error ? '连接失败' : '等待报价'}`
-  const zone = quote.instrument.market === 'us' ? 'America/New_York' : 'Asia/Shanghai'
-  const stamp = quote.asOf ? Date.parse(quote.asOf) : NaN
-  const asOf = Number.isFinite(stamp) ? new Intl.DateTimeFormat('zh-CN', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(stamp) : '未知'
-  return `${name} · ${STATUS_LABEL[quote.status]}\n来源：${quote.source}\n源站时间：${asOf}${Number.isFinite(stamp) ? (zone === 'America/New_York' ? '（纽约时间）' : '（北京时间）') : ''}`
+  return `${name} · ${STATUS_LABEL[quote.status]}\n来源：${quote.source}\n源站时间：${formatQuoteTime(quote.instrument, quote.asOf) ?? '未知'}`
 }
 export function snapshotText(quotes: Quote[]): string {
   const rows = quotes.map(q => [

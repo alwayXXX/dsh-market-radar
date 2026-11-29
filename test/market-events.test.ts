@@ -384,3 +384,43 @@ test('a failed US CPI refresh keeps a checked future date for at most one day an
   now = recheckedAt + 86_400_000
   assert.ok((await feed.load('us')).events.every(event => event.kind !== 'scheduled'))
 })
+
+test('preview parser tolerates prose around JSON, deduplicates indicator previews across fetchedAt and distinguishes errors', async () => {
+  const previewer = new MarketEventPreviewer(new MarketEventFeed(new AbortController().signal), new AbortController().signal)
+  let calls = 0
+  let mode: 'prose' | 'timeout' | 'dom-timeout' | 'bad' = 'prose'
+  previewer.setLlm({
+    listProviders: () => [{ id: 'test', name: 'Test' }],
+    listModels: async () => [{ id: 'model', name: 'Model' }],
+    async *stream() {
+      calls++
+      if (mode === 'timeout') {
+        const err = new Error('The operation was aborted due to timeout')
+        err.name = 'TimeoutError'
+        throw err
+      }
+      if (mode === 'dom-timeout') {
+        throw new DOMException('timeout', 'TimeoutError')
+      }
+      if (mode === 'bad') {
+        yield { type: 'text-delta', text: '无法给出JSON' }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+        return
+      }
+      yield { type: 'text-delta', text: '以下是结构化分析：\n{"summary":"非农增加16.5万人。","outlook":"关注预期差。","impacts":{"gold":{"direction":"uncertain","reason":"预期缺失。"},"usStocks":{"direction":"uncertain","reason":"预期缺失。"}}}\n以上仅供参考。' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  })
+  const indicator = { id: 'payroll' as const, period: '2026-10', value: 16.5, previous: 6, history: [{ period: '2026-10', value: 16.5 }], fetchedAt: '2026-11-23T00:00:00Z' }
+  const first = await previewer.previewIndicator(indicator)
+  const second = await previewer.previewIndicator({ ...indicator, fetchedAt: '2026-11-23T04:00:00Z' })
+  assert.deepEqual(first, second)
+  assert.equal(calls, 1)
+
+  mode = 'timeout'
+  await assert.rejects(previewer.previewIndicator({ ...indicator, value: 18 }), /事件摘要生成失败：模型响应超时/)
+  mode = 'dom-timeout'
+  await assert.rejects(previewer.previewIndicator({ ...indicator, value: 18.5 }), /事件摘要生成失败：模型响应超时/)
+  mode = 'bad'
+  await assert.rejects(previewer.previewIndicator({ ...indicator, value: 19 }), /事件摘要生成失败：模型返回格式无效/)
+})

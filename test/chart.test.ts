@@ -30,3 +30,24 @@ test('empty historical charts display an honest error instead of sample claims',
   assert.match(html, /走势暂不可用/)
   assert.doesNotMatch(html, /行情更新后会记录有效采样/)
 })
+
+test('isolated points separated by gaps render visible circle markers', () => {
+  const instrument = instrumentFor('gold', 'AU9999')
+  const base = Date.parse('2026-11-16T02:00:00Z')
+  const series: PriceSeries = {
+    instrumentId: instrument.id, range: '1d', previousClose: 830, coverage: 'sampled', granularity: 'sampled',
+    source: '新浪财经', updatedAt: '2026-11-16T02:20:00Z',
+    points: [
+      { time: base, price: 831 },
+      { time: base + 600_000, price: 832, breakBefore: true },
+      { time: base + 1_200_000, price: 833, breakBefore: true },
+    ],
+  }
+  const html = renderToStaticMarkup(createElement(PriceChart, { instrument, series }))
+  assert.equal((html.match(/<circle /g) ?? []).length, 3)
+  const mixed = renderToStaticMarkup(createElement(PriceChart, {
+    instrument,
+    series: { ...series, points: [{ time: base, price: 831 }, { time: base + 60_000, price: 831.5 }, { time: base + 600_000, price: 833, breakBefore: true }] },
+  }))
+  assert.equal((mixed.match(/<circle /g) ?? []).length, 1)
+})

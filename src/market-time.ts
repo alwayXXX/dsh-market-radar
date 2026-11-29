@@ -20,13 +20,16 @@ export function sourceTime(value: string, zone: string): string | null {
 }
 /** Recurring hours only. Weekday holiday/early-close uncertainty is kept visible as delayed. */
 export function scheduledClosed(instrument: Instrument, now: number): boolean {
-  const zone = instrument.market === 'us' ? 'America/New_York' : 'Asia/Shanghai'
+  const zone = instrument.market === 'us' || instrument.symbol === 'XAU' ? 'America/New_York' : 'Asia/Shanghai'
   const p = zonedParts(now, zone)
   const weekday = new Date(Date.UTC(p.year, p.month - 1, p.day)).getUTCDay()
   const minute = p.hour * 60 + p.minute
   if (instrument.market === 'us') return weekday === 0 || weekday === 6 || minute < 570 || minute >= 960
   if (instrument.market === 'cn') return weekday === 0 || weekday === 6 || minute < 570 || (minute >= 690 && minute < 780) || minute >= 900
-  if (instrument.symbol === 'XAU') return weekday === 0 || (weekday === 6 && minute >= 360) || (weekday === 1 && minute < 420)
+  if (instrument.symbol === 'XAU') {
+    if (weekday === 6 || (weekday === 0 && minute < 1080) || (weekday === 5 && minute >= 1020)) return true
+    return minute >= 1020 && minute < 1080
+  }
   const day = weekday >= 1 && weekday <= 5 && ((minute >= 540 && minute < 690) || (minute >= 810 && minute < 930))
   const night = weekday >= 1 && weekday <= 5 && minute >= 1200
   const early = weekday >= 2 && weekday <= 6 && minute < 150

@@ -51,7 +51,7 @@ export class MarketEventPreviewer {
 
   async previewIndicator(indicator: EconomicIndicator): Promise<MarketEventPreview> {
     if (indicator.value === null) throw new Error('当前数据不足，暂无法生成判断')
-    const key = `indicator:${JSON.stringify(indicator)}`
+    const key = `indicator:${JSON.stringify({ id: indicator.id, period: indicator.period, value: indicator.value, previous: indicator.previous, history: indicator.history })}`
     const cached = this.cache.get(key)
     if (cached) return cached
     const existing = this.pending.get(key)
@@ -120,7 +120,7 @@ export class MarketEventPreviewer {
     let output = ''
     let finished = false
     try {
-      for await (const chunk of llm.stream({ provider: provider.id, model: model.id, system, messages, maxTokens: 800, signal: AbortSignal.any([this.signal, AbortSignal.timeout(60_000)]) })) {
+      for await (const chunk of llm.stream({ provider: provider.id, model: model.id, system, messages, maxTokens: 1200, signal: AbortSignal.any([this.signal, AbortSignal.timeout(60_000)]) })) {
         if (chunk.type === 'text-delta') output += chunk.text ?? ''
         if (output.length > 5000) throw new Error('模型返回内容过长')
         if (chunk.type === 'finish') {
@@ -129,7 +129,7 @@ export class MarketEventPreviewer {
         }
       }
       if (!finished) throw new Error('模型未能完成摘要')
-      const parsed: unknown = JSON.parse(output.trim().replace(/^```(?:json)?\s*|\s*```$/gi, ''))
+      const parsed: unknown = parseJsonObject(output)
       if (!parsed || typeof parsed !== 'object') throw new Error('模型返回格式无效')
       const result = parsed as Record<string, unknown>
       if (typeof result.summary !== 'string' || !result.summary.trim() || result.summary.length > 600 || typeof result.outlook !== 'string' || !result.outlook.trim() || result.outlook.length > 600) throw new Error('模型返回格式无效')
@@ -144,8 +144,25 @@ export class MarketEventPreviewer {
       const stock = parseImpact(impacts?.[stockKey])
       const parsedImpacts: MarketImpacts = impactMarket === 'cn' ? { gold, cnStocks: stock } : { gold, usStocks: stock }
       return { summary: result.summary.trim(), outlook: result.outlook.trim(), impacts: parsedImpacts, model: `${provider.name} / ${model.name}`, coverage }
-    } catch {
+    } catch (error) {
+      if (this.signal.aborted) throw new Error('事件摘要生成已取消')
+      if ((error as { name?: unknown } | null)?.name === 'TimeoutError') throw new Error('事件摘要生成失败：模型响应超时，请稍后重试')
+      if (error instanceof Error && ['模型返回内容过长', '模型未能完成摘要', '模型返回格式无效'].includes(error.message)) {
+        throw new Error(`事件摘要生成失败：${error.message}`)
+      }
       throw new Error('事件摘要生成失败，请检查模型连接后重试')
     }
+  }
+}
+
+function parseJsonObject(raw: string): unknown {
+  const cleaned = raw.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '')
+  try { return JSON.parse(cleaned) }
+  catch {
+    const start = cleaned.indexOf('{'), end = cleaned.lastIndexOf('}')
+    if (start >= 0 && end > start) {
+      try { return JSON.parse(cleaned.slice(start, end + 1)) } catch { /* Fall through */ }
+    }
+    throw new Error('模型返回格式无效')
   }
 }

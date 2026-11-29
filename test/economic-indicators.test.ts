@@ -33,14 +33,19 @@ test('CPI uses the same month of the prior year and keeps a missing base unavail
   assert.equal(value.history.at(-1)?.value, null)
 })
 
-test('economic sources fail independently, share concurrent work and can retry failures', async () => {
+test('economic sources fail independently, share concurrent work and only retry failures', async () => {
   let requests = 0
+  const requestedIds: string[] = []
   let cpiAvailable = false
   const fetcher: typeof fetch = async url => {
     requests++
-    if (String(url).includes('CES0000000001')) return new Response(payload('CES0000000001', [
-      { year: '2026', period: 'M10', value: '159293' }, { year: '2026', period: 'M09', value: '159128' },
-    ]))
+    if (String(url).includes('CES0000000001')) {
+      requestedIds.push('payroll')
+      return new Response(payload('CES0000000001', [
+        { year: '2026', period: 'M10', value: '159293' }, { year: '2026', period: 'M09', value: '159128' },
+      ]))
+    }
+    requestedIds.push('cpi')
     return cpiAvailable ? new Response(payload('CUUR0000SA0', [
       { year: '2026', period: 'M10', value: '337.511' }, { year: '2025', period: 'M10', value: '-' },
     ])) : new Response('blocked', { status: 403 })
@@ -55,8 +60,10 @@ test('economic sources fail independently, share concurrent work and can retry f
   assert.deepEqual(result.unavailable, [])
   assert.equal(result.indicators[0].value, 16.5)
   assert.equal(result.indicators[1].value, null)
+  assert.equal(requests, 3)
+  assert.deepEqual(requestedIds, ['payroll', 'cpi', 'cpi'])
   await feed.load()
-  assert.equal(requests, 4)
+  assert.equal(requests, 3)
 })
 
 test('economic data reject errors, mismatched series and duplicate months', () => {
