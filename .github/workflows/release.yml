@@ -100,4 +100,10 @@ jobs:
         run: npm install -g npm@latest
 
       - name: Publish to npm with provenance
-        run: npm publish release-assets/dsh-market-radar-*.tgz --provenance --access public
+        run: |
+          set -- ./release-assets/dsh-market-radar-*.tgz
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            echo "Expected exactly one tarball in ./release-assets, found $#"
+            exit 1
+          fi
+          npm publish "$1" --provenance --access public
