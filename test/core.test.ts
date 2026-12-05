@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { defaultConfig, instrumentFor, validateConfig } from '../src/config.ts'
-import { sourceTime, quoteStatus, scheduledClosed } from '../src/market-time.ts'
+import { sourceTime, quoteStatus, scheduledClosed, usSession } from '../src/market-time.ts'
 import { parseTencent, parseSina, parseGoldSeries, parseTencentSeries, PublicMarketProvider, sanitizePoints } from '../src/providers.ts'
 import { AlertEngine } from '../src/alerts.ts'
 import { RadarEngine } from '../src/engine.ts'
-import { formatPrice, formatQuoteTime, quoteTooltip, snapshotText } from '../src/snapshot.ts'
+import { computeGoldSpread, computeHoldingMetrics, formatPrice, formatQuoteTime, quoteStatusText, quoteTooltip, snapshotText } from '../src/snapshot.ts'
 import type { AlertRule, Instrument, Quote, RadarConfig } from '../src/types.ts'
 import type { ConfigStore } from '../src/storage.ts'
 
@@ -348,4 +348,102 @@ test('formatQuoteTime formats market local timezone labels and handles missing/i
   assert.equal(formatQuoteTime(gold, '2026-11-16T02:00:00.000Z'), '2026/11/16 10:00:00（北京时间）')
   assert.equal(formatQuoteTime(us, null), null)
   assert.equal(formatQuoteTime(us, 'not-a-date'), null)
+})
+
+test('HK stocks, indices, and FX normalize cleanly, parse slash timestamps, and obey market hours', () => {
+  const tencentHk = instrumentFor('hk', '700')
+  assert.equal(tencentHk.id, 'hk:hk00700')
+  assert.equal(tencentHk.currency, 'HKD')
+  assert.equal(tencentHk.unit, '股')
+
+  const hsi = instrumentFor('hk', 'HSI')
+  assert.equal(hsi.id, 'hk:hkHSI')
+  assert.equal(hsi.unit, '点')
+  assert.equal(hsi.name, '恒生指数')
+
+  const cnh = instrumentFor('fx', 'USD/CNH')
+  assert.equal(cnh.id, 'fx:USDCNH')
+  assert.equal(cnh.currency, 'CNY')
+  assert.equal(cnh.unit, '美元')
+
+  assert.equal(sourceTime('2026/12/04 16:08:18', 'Asia/Shanghai'), '2026-12-04T08:08:18.000Z')
+  assert.equal(scheduledClosed(tencentHk, Date.parse('2026-12-04T04:10:00Z')), true, 'HK lunch break 12:10 HKT closed')
+  assert.equal(scheduledClosed(tencentHk, Date.parse('2026-12-04T07:30:00Z')), false, 'HK afternoon 15:30 HKT open')
+  assert.equal(scheduledClosed(tencentHk, Date.parse('2026-12-04T08:05:00Z')), true, 'HK 16:05 HKT closed')
+  assert.equal(scheduledClosed(cnh, Date.parse('2026-12-04T15:00:00Z')), false, 'FX open weekdays 24h')
+  assert.equal(scheduledClosed(cnh, Date.parse('2026-12-05T15:00:00Z')), true, 'FX closed on Saturday')
+})
+
+test('Sina gold quotes piggyback USD/CNH for goldSpread and engine computes spread accurately', async () => {
+  const nowStamp = Date.parse('2026-12-04T06:00:30Z')
+  const body = [
+    'var hq_str_hf_XAU="3650,0,3650,3651,3660,3640,14:00:00,3620,3610,0,0,0,2026-12-04,伦敦金";',
+    'var hq_str_gds_AU9999="850,0,849,850,855,845,14:00:00,845,840,0,0,0,2026-12-04,沪金99";',
+    'var hq_str_fx_susdcnh="14:00:00,7.2000,7.2010,7.2000,0,7.1900,7.2100,7.1800,7.2000,离岸人民币,0.14,0.01,0,,7.3,7.1,,2026-12-04";',
+  ].join('')
+  const requestedUrls: string[] = []
+  const provider = new PublicMarketProvider(async input => {
+    requestedUrls.push(String(input))
+    return new Response(body)
+  }, () => nowStamp)
+  const cfg = defaultConfig()
+  const e = new RadarEngine({ async load() { return { config: cfg } }, async save() {} }, provider, () => nowStamp)
+  try {
+    await e.refresh(true)
+    assert.ok(requestedUrls.some(u => u.includes('fx_susdcnh')), 'gold quote request piggybacks fx_susdcnh')
+    const snap = await e.snapshot()
+    assert.ok(snap.goldSpread)
+    const expectedConverted = (3650 * 7.2) / 31.1034768
+    assert.ok(Math.abs(snap.goldSpread!.xauCnyPerGram - expectedConverted) < 1e-6)
+    assert.ok(Math.abs(snap.goldSpread!.spreadPerGram - (850 - expectedConverted)) < 1e-6)
+    assert.ok(computeGoldSpread(snap.quotes['gold:XAU'], snap.quotes['gold:AU9999'], 7.2))
+  } finally { e.dispose() }
+})
+
+test('US extended market session labels distinguish pre-market, regular, and after-hours', () => {
+  assert.equal(usSession(Date.parse('2026-12-04T12:00:00Z')), 'pre')
+  assert.equal(usSession(Date.parse('2026-12-04T15:00:00Z')), 'regular')
+  assert.equal(usSession(Date.parse('2026-12-04T22:00:00Z')), 'after')
+  assert.equal(usSession(Date.parse('2026-12-05T15:00:00Z')), 'closed')
+
+  const preQuote = { ...quote(200, Date.parse('2026-12-04T12:00:00Z'), us), status: 'closed' as const, session: 'pre' as const }
+  assert.equal(quoteStatusText(preQuote), '盘前时段（昨收价）')
+  const afterQuote = { ...preQuote, session: 'after' as const }
+  assert.equal(quoteStatusText(afterQuote), '盘后时段（收盘价）')
+})
+
+test('holdings validation, metrics, immediate save sync, and hideHoldings redaction work cleanly', async () => {
+  const cfg = defaultConfig()
+  cfg.instruments[0] = { ...cfg.instruments[0], costPrice: 3456, shares: 2 }
+  cfg.minimalBar = true
+  cfg.hideHoldings = false
+  cfg.desktopNotify = true
+  const parsed = validateConfig(JSON.parse(JSON.stringify(cfg)))
+  assert.equal(parsed.instruments[0].costPrice, 3456)
+  assert.equal(parsed.instruments[0].shares, 2)
+  assert.equal(parsed.minimalBar, true)
+  assert.equal(parsed.hideHoldings, false)
+  assert.equal(parsed.desktopNotify, true)
+  assert.throws(() => validateConfig({ ...cfg, instruments: [{ ...cfg.instruments[0], costPrice: -1 }] }), /持仓/)
+
+  const q = quote(3600, now, parsed.instruments[0])
+  const metrics = computeHoldingMetrics(parsed.instruments[0], q)
+  assert.ok(metrics)
+  assert.equal(metrics!.totalPnl, 288)
+  assert.equal(metrics!.marketValue, 7200)
+
+  assert.match(snapshotText([q], { hideHoldings: false }), /持仓参考：成本 3456/)
+  assert.doesNotMatch(snapshotText([q], { hideHoldings: true }), /持仓参考|3456/)
+
+  const e = new RadarEngine({ async load() { return { config: defaultConfig() } }, async save() {} }, {
+    quotes: async items => items.map(item => quote(item.id === 'gold:XAU' ? 3600 : 100, now, item)),
+    series: async () => [],
+  }, () => now)
+  try {
+    await e.refresh(true)
+    const nextCfg = (await e.snapshot()).config
+    nextCfg.instruments[0].costPrice = 3400
+    const saved = await e.save(nextCfg)
+    assert.equal(saved.quotes['gold:XAU'].instrument.costPrice, 3400)
+  } finally { e.dispose() }
 })

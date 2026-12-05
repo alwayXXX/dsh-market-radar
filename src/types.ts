@@ -1,5 +1,6 @@
-export type Market = 'gold' | 'cn' | 'us'
+export type Market = 'gold' | 'cn' | 'hk' | 'us' | 'fx'
 export type QuoteStatus = 'live' | 'closed' | 'delayed' | 'error' | 'unknown'
+export type MarketSession = 'regular' | 'pre' | 'after' | 'closed'
 export type ChartRange = '1d' | '5d' | '1m' | '6m' | 'ytd' | '1y' | '5y' | 'max'
 export type SeriesGranularity = 'minute' | 'five-minute' | 'daily' | 'sampled'
 export interface Instrument {
@@ -7,8 +8,10 @@ export interface Instrument {
   market: Market
   symbol: string
   name: string
-  currency: 'CNY' | 'USD'
-  unit: '克' | '盎司' | '股' | '份' | '点'
+  currency: 'CNY' | 'HKD' | 'USD'
+  unit: '克' | '盎司' | '股' | '份' | '点' | '美元'
+  costPrice?: number
+  shares?: number
 }
 export interface Quote {
   instrument: Instrument
@@ -20,7 +23,16 @@ export interface Quote {
   asOf: string | null
   receivedAt: string
   status: QuoteStatus
+  session?: MarketSession
   error?: string
+}
+export interface GoldSpread {
+  usdCnh: number
+  xauCnyPerGram: number
+  au9999: number
+  spreadPerGram: number
+  spreadPercent: number
+  asOf: string | null
 }
 export interface PricePoint { time: number; price: number; breakBefore?: boolean }
 export interface PriceSeries {
@@ -97,6 +109,9 @@ export interface RadarConfig {
   alerts: AlertRule[]
   hidden: boolean
   colorMode: 'red-up' | 'green-up'
+  minimalBar?: boolean
+  hideHoldings?: boolean
+  desktopNotify?: boolean
 }
 export interface RadarSnapshot {
   config: RadarConfig
@@ -104,6 +119,7 @@ export interface RadarSnapshot {
   alerts: AlertEvent[]
   alertsRevision?: number
   alertsEpoch?: string
+  goldSpread?: GoldSpread
   updatedAt: string
   errors?: Record<string, string>
   storageError?: string

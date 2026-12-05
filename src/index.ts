@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 import { RadarEngine } from './engine.ts'
 import { FileConfigStore } from './storage.ts'
+import { registerMarketRadarTool } from './agent-tool.ts'
 import type { EventLlm } from './market-event-preview.ts'
 import type { ChartRange, EconomicIndicatorId, Market, RadarConfig } from './types.ts'
 
@@ -56,6 +57,7 @@ export class MarketRadarService extends TypertRemoteService {
 export function apply(ctx: Context, config: Config = {}): void {
   const engine = new RadarEngine(new FileConfigStore(join(profileDataDirectory(ctx, config.dataDir), 'config.json')))
   new MarketRadarService(ctx, engine)
+  registerMarketRadarTool(ctx, engine)
   ctx.inject(['llm'], child => {
     engine.setEventLlm((child as Context & { llm: EventLlm }).llm)
     child.effect(() => () => engine.setEventLlm(undefined), 'market event model availability')

@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { AlertEngine } from './alerts.ts'
 import { defaultConfig, instrumentFor, validateConfig } from './config.ts'
-import { quoteStatus } from './market-time.ts'
+import { quoteStatus, usSession } from './market-time.ts'
 import { MarketEventFeed } from './market-events.ts'
 import { MarketEventPreviewer, type EventLlm } from './market-event-preview.ts'
 import { EconomicIndicatorsFeed } from './economic-indicators.ts'
 import { PublicMarketProvider, sampledSeries, sanitizePoints, type MarketProvider } from './providers.ts'
+import { computeGoldSpread } from './snapshot.ts'
 import type { ConfigStore } from './storage.ts'
-import type { ChartRange, EconomicIndicatorId, Instrument, Market, PricePoint, PriceSeries, RadarConfig, RadarSnapshot } from './types.ts'
+import type { ChartRange, EconomicIndicatorId, Instrument, Market, PricePoint, PriceSeries, Quote, RadarConfig, RadarSnapshot } from './types.ts'
 
 export class RadarEngine {
   private state: RadarSnapshot = { config: defaultConfig(), quotes: {}, alerts: [], alertsRevision: 0, alertsEpoch: randomUUID(), errors: {}, updatedAt: new Date(0).toISOString() }
@@ -52,8 +53,19 @@ export class RadarEngine {
   }
   async snapshot(): Promise<RadarSnapshot> {
     await this.ready
+    const now = this.now()
     const copy = structuredClone(this.state)
-    for (const q of Object.values(copy.quotes)) if (q.status !== 'error') q.status = quoteStatus(q.instrument, q.asOf, this.now())
+    for (const q of Object.values(copy.quotes)) {
+      if (q.status !== 'error') q.status = quoteStatus(q.instrument, q.asOf, now)
+      if (q.instrument.market === 'us') q.session = usSession(now)
+    }
+    const spread = computeGoldSpread(
+      copy.quotes['gold:XAU'],
+      copy.quotes['gold:AU9999'],
+      copy.quotes['fx:USDCNH']?.price ?? this.provider.getUsdCnh?.()?.rate ?? null,
+      copy.quotes['fx:USDCNH']?.asOf ?? this.provider.getUsdCnh?.()?.asOf ?? null,
+    )
+    if (spread) copy.goldSpread = spread
     return copy
   }
   async save(raw: RadarConfig): Promise<RadarSnapshot> {
@@ -68,6 +80,17 @@ export class RadarEngine {
       this.state.config = next
       delete this.state.storageError
       this.state.quotes = Object.fromEntries(Object.entries(this.state.quotes).filter(([id]) => ids.has(id)))
+      for (const inst of next.instruments) {
+        const existing = this.state.quotes[inst.id]
+        if (existing) {
+          const updatedInst = { ...existing.instrument }
+          if (inst.costPrice !== undefined) updatedInst.costPrice = inst.costPrice
+          else delete updatedInst.costPrice
+          if (inst.shares !== undefined) updatedInst.shares = inst.shares
+          else delete updatedInst.shares
+          this.state.quotes[inst.id] = { ...existing, instrument: updatedInst }
+        }
+      }
       this.state.errors = Object.fromEntries(Object.entries(this.state.errors ?? {}).filter(([id]) => ids.has(id)))
       for (const id of this.samples.keys()) if (!ids.has(id)) this.samples.delete(id)
       for (const [key, value] of this.history) if (!ids.has(value.series.instrumentId)) this.history.delete(key)
@@ -84,12 +107,37 @@ export class RadarEngine {
     if (!q) throw new Error('未找到该标的，请核对市场和代码')
     return q.instrument
   }
+  async queryInstrument(market: Market, rawSymbol: string, range?: ChartRange): Promise<{ quote: Quote; series?: PriceSeries }> {
+    await this.ready
+    const target = instrumentFor(market, rawSymbol)
+    const cached = this.state.quotes[target.id]
+    let quote: Quote
+    if (cached && cached.status !== 'error' && this.now() - Date.parse(cached.receivedAt) < 30_000) {
+      quote = structuredClone(cached)
+    } else {
+      const [fetched] = await this.provider.quotes([target], this.controller.signal)
+      if (!fetched) throw new Error('未找到该标的，请核对市场和代码')
+      const saved = this.state.config.instruments.find(i => i.id === target.id)
+      quote = saved ? { ...fetched, instrument: { ...fetched.instrument, ...(saved.costPrice !== undefined ? { costPrice: saved.costPrice } : {}), ...(saved.shares !== undefined ? { shares: saved.shares } : {}) } } : fetched
+    }
+    if (!range) return { quote }
+    if (this.state.config.instruments.some(i => i.id === target.id)) {
+      return { quote, series: await this.series(target.id, range) }
+    }
+    if (range === '1d') {
+      const points = await this.provider.series(quote.instrument, this.controller.signal)
+      return { quote, series: { ...sampledSeries(quote.instrument, points, quote, this.now()), coverage: points.length ? 'provider' : 'sampled', granularity: points.length ? 'minute' : 'sampled' } }
+    }
+    if (!this.provider.history) return { quote }
+    const data = await this.provider.history(quote.instrument, range, this.controller.signal)
+    return { quote, series: { ...sampledSeries(quote.instrument, data.points, quote, this.now()), range, coverage: 'provider', source: data.source, granularity: data.granularity, note: data.note } }
+  }
   marketEvents(market: Market) {
-    if (market !== 'gold' && market !== 'cn' && market !== 'us') throw new Error('无效的市场')
+    if (!['gold', 'cn', 'hk', 'us', 'fx'].includes(market)) throw new Error('无效的市场')
     return this.marketEventFeed.load(market === 'cn' ? 'cn' : 'us')
   }
   marketEventPreview(market: Market, url: string) {
-    if (market !== 'gold' && market !== 'cn' && market !== 'us') throw new Error('无效的市场')
+    if (!['gold', 'cn', 'hk', 'us', 'fx'].includes(market)) throw new Error('无效的市场')
     return this.eventPreviewer.preview(market === 'cn' ? 'cn' : 'us', url)
   }
   economicIndicators() { return this.economicFeed.load() }
@@ -145,17 +193,19 @@ export class RadarEngine {
   }
   private async fetchQuotes(force: boolean): Promise<RadarSnapshot> {
     const instruments = [...this.state.config.instruments]
-    await Promise.allSettled((['gold', 'cn', 'us'] as const).map(async market => {
+    await Promise.allSettled((['gold', 'cn', 'hk', 'us', 'fx'] as const).map(async market => {
       const group = instruments.filter(i => i.market === market)
       if (!group.length || (!force && (this.failures.get(market)?.next ?? 0) > this.now())) return
       try {
         const quotes = await this.provider.quotes(group, this.controller.signal)
         if (this.disposed) return
-        const current = new Set(this.state.config.instruments.map(i => i.id))
+        const current = new Map(this.state.config.instruments.map(i => [i.id, i]))
         const received = new Set(quotes.map(q => q.instrument.id))
         for (const q of quotes) {
-          if (!current.has(q.instrument.id)) continue
-          this.state.quotes[q.instrument.id] = q
+          const saved = current.get(q.instrument.id)
+          if (!saved) continue
+          const instrument = { ...q.instrument, ...(saved.costPrice !== undefined ? { costPrice: saved.costPrice } : {}), ...(saved.shares !== undefined ? { shares: saved.shares } : {}) }
+          this.state.quotes[q.instrument.id] = { ...q, instrument }
           delete this.state.errors?.[q.instrument.id]
           if (q.status === 'live' && q.asOf) {
             const time = Date.parse(q.asOf)

@@ -193,3 +193,40 @@ test('visibility RPC failure does not drop connection and failed visibility(fals
   await controller.poll()
   assert.equal(visCalls.length, beforeRetry + 1, 'no more visibility(false) calls once acknowledged')
 })
+
+test('desktop notifications seed initial alerts and fire only for new unread alerts when unhidden and enabled', async t => {
+  const { api, read } = apiFixture()
+  const base = read()
+  base.config.desktopNotify = true
+  let current = {
+    ...base,
+    alertsEpoch: 'epoch-1',
+    alertsRevision: 1,
+    alerts: [{ id: 'old-1', ruleId: 'r', instrumentId: 'gold:XAU', text: '旧提醒', at: '2026-12-04T01:00:00Z' }],
+  }
+  api.snapshot = async () => structuredClone(current)
+  const sent: string[] = []
+  const controller = new RadarController(api, (_title, body) => { sent.push(body) })
+  t.after(() => controller.dispose())
+
+  await controller.poll()
+  assert.deepEqual(sent, [], 'initial poll seeds existing alerts without spamming')
+
+  current = {
+    ...current,
+    alertsRevision: 2,
+    alerts: [{ id: 'new-1', ruleId: 'r', instrumentId: 'gold:XAU', text: '突破 3700', at: '2026-12-04T01:05:00Z' }, ...current.alerts],
+  }
+  await controller.poll()
+  assert.deepEqual(sent, ['突破 3700'])
+
+  await controller.toggleHidden()
+  current = {
+    ...current,
+    config: { ...current.config, hidden: true, revision: current.config.revision + 1 },
+    alertsRevision: 3,
+    alerts: [{ id: 'new-2', ruleId: 'r', instrumentId: 'gold:XAU', text: '隐藏期间新提醒', at: '2026-12-04T01:06:00Z' }, ...current.alerts],
+  }
+  await controller.poll()
+  assert.deepEqual(sent, ['突破 3700'], 'hidden mode keeps desktop notifications muted')
+})

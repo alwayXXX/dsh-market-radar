@@ -4,14 +4,42 @@ export const GOLD: Instrument[] = [
   { id: 'gold:XAU', market: 'gold', symbol: 'XAU', name: '国际现货金', currency: 'USD', unit: '盎司' },
   { id: 'gold:AU9999', market: 'gold', symbol: 'AU9999', name: 'Au99.99', currency: 'CNY', unit: '克' },
 ]
+export const FX: Instrument[] = [
+  { id: 'fx:USDCNH', market: 'fx', symbol: 'USDCNH', name: '美元兑离岸人民币', currency: 'CNY', unit: '美元' },
+  { id: 'fx:USDCNY', market: 'fx', symbol: 'USDCNY', name: '美元兑在岸人民币', currency: 'CNY', unit: '美元' },
+]
+export const HK_INDICES: Record<string, string> = { HSI: '恒生指数', HSTECH: '恒生科技指数', HSCEI: '国企指数' }
 export function instrumentFor(market: Market, raw: string): Instrument {
-  if (!['gold', 'cn', 'us'].includes(market)) throw new Error('请选择支持的市场')
+  if (!['gold', 'cn', 'hk', 'us', 'fx'].includes(market)) throw new Error('请选择支持的市场')
   if (typeof raw !== 'string' || raw.length > 40) throw new Error('标的代码格式无效')
   const value = raw.trim()
   if (market === 'gold') {
     const gold = GOLD.find(i => i.symbol === value.toUpperCase())
     if (!gold) throw new Error('黄金支持 XAU 或 AU9999')
     return { ...gold }
+  }
+  if (market === 'fx') {
+    const code = value.toUpperCase().replace('/', '')
+    const fx = FX.find(i => i.symbol === code)
+    if (!fx) throw new Error('汇率支持 USDCNH（离岸人民币）或 USDCNY（在岸人民币）')
+    return { ...fx }
+  }
+  if (market === 'hk') {
+    const upper = value.toUpperCase()
+    const idxKey = upper.startsWith('HK') ? upper.slice(2) : upper
+    if (Object.hasOwn(HK_INDICES, idxKey)) {
+      const symbol = `hk${idxKey}`
+      return { id: `hk:${symbol}`, market: 'hk', symbol, name: HK_INDICES[idxKey], currency: 'HKD', unit: '点' }
+    }
+    if (/^\d{1,5}$/.test(value)) {
+      const symbol = `hk${value.padStart(5, '0')}`
+      return { id: `hk:${symbol}`, market: 'hk', symbol, name: symbol, currency: 'HKD', unit: '股' }
+    }
+    if (/^hk\d{5}$/i.test(value)) {
+      const symbol = `hk${value.slice(2)}`
+      return { id: `hk:${symbol}`, market: 'hk', symbol, name: symbol, currency: 'HKD', unit: '股' }
+    }
+    throw new Error('港股请填写 5 位代码（如 00700、hk00700）或指数 HSI、HSTECH、HSCEI')
   }
   const symbol = market === 'cn' ? value.toLowerCase() : value.toUpperCase()
   if (market === 'cn' && !/^(sh|sz|bj)\d{6}$/.test(symbol)) throw new Error('A 股请填写交易所前缀，例如 sh600519、sz000001')
@@ -33,7 +61,15 @@ export function validateConfig(raw: unknown): RadarConfig {
     const base = instrumentFor(v.market as Market, v.symbol)
     if (v.id !== base.id) throw new Error('标的市场与代码不一致')
     if (typeof v.name !== 'string' || !v.name.trim() || v.name.length > 80) throw new Error('标的名称无效')
-    return { ...base, name: v.name.trim(), unit: base.market === 'gold' ? base.unit : base.unit === '点' || v.unit === '点' ? '点' : v.unit === '份' ? '份' : '股' }
+    if (v.costPrice !== undefined && (typeof v.costPrice !== 'number' || !Number.isFinite(v.costPrice) || v.costPrice <= 0)) throw new Error('持仓成本与数量须为正数')
+    if (v.shares !== undefined && (typeof v.shares !== 'number' || !Number.isFinite(v.shares) || v.shares <= 0)) throw new Error('持仓成本与数量须为正数')
+    return {
+      ...base,
+      name: v.name.trim(),
+      unit: base.market === 'gold' || base.market === 'fx' ? base.unit : base.unit === '点' || v.unit === '点' ? '点' : v.unit === '份' ? '份' : '股',
+      ...(v.costPrice !== undefined ? { costPrice: v.costPrice } : {}),
+      ...(v.shares !== undefined ? { shares: v.shares } : {}),
+    }
   })
   const ids = new Set(instruments.map(i => i.id))
   if (ids.size !== instruments.length) throw new Error('配置包含重复标的')
@@ -45,7 +81,21 @@ export function validateConfig(raw: unknown): RadarConfig {
   })
   if (new Set(alerts.map(a => a.id)).size !== alerts.length) throw new Error('提醒规则 ID 重复')
   if (typeof raw.hidden !== 'boolean' || !['red-up', 'green-up'].includes(raw.colorMode as string)) throw new Error('显示设置无效')
-  return { version: 1, revision: Number.isSafeInteger(raw.revision) && Number(raw.revision) >= 0 ? Number(raw.revision) : 0, instruments, pinned: raw.pinned as string[], alerts, hidden: raw.hidden, colorMode: raw.colorMode as RadarConfig['colorMode'] }
+  for (const key of ['minimalBar', 'hideHoldings', 'desktopNotify'] as const) {
+    if (raw[key] !== undefined && typeof raw[key] !== 'boolean') throw new Error('显示设置无效')
+  }
+  return {
+    version: 1,
+    revision: Number.isSafeInteger(raw.revision) && Number(raw.revision) >= 0 ? Number(raw.revision) : 0,
+    instruments,
+    pinned: raw.pinned as string[],
+    alerts,
+    hidden: raw.hidden,
+    colorMode: raw.colorMode as RadarConfig['colorMode'],
+    ...(typeof raw.minimalBar === 'boolean' ? { minimalBar: raw.minimalBar } : {}),
+    ...(typeof raw.hideHoldings === 'boolean' ? { hideHoldings: raw.hideHoldings } : {}),
+    ...(typeof raw.desktopNotify === 'boolean' ? { desktopNotify: raw.desktopNotify } : {}),
+  }
 }
 export function exportConfig(config: RadarConfig): string {
   return JSON.stringify({ ...config, revision: 0 }, null, 2)

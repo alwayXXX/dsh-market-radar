@@ -1,11 +1,23 @@
-import { quoteStatus, sourceTime, zonedParts } from './market-time.ts'
+import { quoteStatus, sourceTime, usSession, zonedParts } from './market-time.ts'
 import { instrumentFor } from './config.ts'
 import type { ChartRange, Instrument, Market, PricePoint, PriceSeries, Quote, SeriesGranularity } from './types.ts'
 
-export const NETWORK_DOMAINS = ['qt.gtimg.cn', 'web.ifzq.gtimg.cn', 'hq.sinajs.cn', 'stock2.finance.sina.com.cn', 'query1.finance.yahoo.com', 'www.sge.com.cn']
+export const NETWORK_DOMAINS = ['qt.gtimg.cn', 'web.ifzq.gtimg.cn', 'hq.sinajs.cn', 'stock2.finance.sina.com.cn', 'vip.stock.finance.sina.com.cn', 'query1.finance.yahoo.com', 'www.sge.com.cn']
 const numeric = (raw: string | undefined): number | null => raw?.trim() && Number.isFinite(Number(raw)) ? Number(raw) : null
 const positive = (raw: string | undefined): number | null => { const n = numeric(raw); return n !== null && n > 0 ? n : null }
-export function tencentCode(i: Instrument): string { return i.market === 'us' ? `us${i.symbol}` : i.symbol }
+export function tencentCode(i: Instrument): string {
+  return i.market === 'us' ? `us${i.symbol}` : i.market === 'fx' ? `wh${i.symbol}` : i.symbol
+}
+
+export function extractTencentUsCodes(body: string): Map<string, string> {
+  const map = new Map<string, string>()
+  for (const match of body.matchAll(/\bv_us([A-Za-z0-9._-]+)="([^"\r\n]*)"\s*;/g)) {
+    const f = match[2].split('~')
+    const qualified = f[2]?.trim()
+    if (qualified && /^[A-Z0-9._-]+$/i.test(qualified)) map.set(match[1].toUpperCase(), qualified)
+  }
+  return map
+}
 
 export function parseTencent(body: string, instruments: Instrument[], now = Date.now()): Quote[] {
   const rows = new Map<string, string[]>()
@@ -20,18 +32,49 @@ export function parseTencent(body: string, instruments: Instrument[], now = Date
     const unit = f.includes('ZS') ? '点' : f.includes('GP-ETF') || (i.market === 'cn' && f[61]?.trim() === 'ETF') ? '份' : i.unit
     const instrument: Instrument = { ...i, name: f[1].replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80), unit }
     const change = previousClose === null ? null : price - previousClose
-    return [{ instrument, price, previousClose, change, changePercent: change === null ? null : change / previousClose! * 100, source: '腾讯财经', asOf, receivedAt: new Date(now).toISOString(), status: quoteStatus(i, asOf, now) }]
+    return [{
+      instrument,
+      price,
+      previousClose,
+      change,
+      changePercent: change === null ? null : change / previousClose! * 100,
+      source: '腾讯财经',
+      asOf,
+      receivedAt: new Date(now).toISOString(),
+      status: quoteStatus(i, asOf, now),
+      ...(i.market === 'us' ? { session: usSession(now) } : {}),
+    }]
   })
+}
+export function parseSinaFxRate(body: string, symbol: 'USDCNH' | 'USDCNY' = 'USDCNH'): { rate: number; asOf: string | null } | null {
+  const key = symbol === 'USDCNH' ? 'fx_susdcnh' : 'fx_susdcny'
+  const match = new RegExp(`\\bvar\\s+hq_str_${key}="([^"\\r\\n]*)"\\s*;`).exec(body)
+  if (!match) return null
+  const f = match[1].split(',')
+  if (f.length < 18) return null
+  const rate = positive(f[1])
+  if (rate === null) return null
+  return { rate, asOf: sourceTime(`${f[17]} ${f[0]}`, 'Asia/Shanghai') }
 }
 export function parseSina(body: string, instruments: Instrument[], now = Date.now()): Quote[] {
   const rows = new Map<string, string[]>()
   for (const m of body.matchAll(/\bvar\s+hq_str_([A-Za-z0-9_]+)="([^"\r\n]*)"\s*;/g)) rows.set(m[1], m[2].split(','))
   return instruments.flatMap(i => {
+    if (i.market === 'fx') {
+      const f = rows.get(i.symbol === 'USDCNH' ? 'fx_susdcnh' : 'fx_susdcny')
+      if (!f || f.length < 18) return []
+      const price = positive(f[1])
+      if (price === null) return []
+      const previousClose = positive(f[5])
+      const asOf = sourceTime(`${f[17]} ${f[0]}`, 'Asia/Shanghai')
+      const change = previousClose === null ? null : price - previousClose
+      return [{ instrument: i, price, previousClose, change, changePercent: change === null ? null : change / previousClose! * 100, source: '新浪财经', asOf, receivedAt: new Date(now).toISOString(), status: quoteStatus(i, asOf, now) }]
+    }
     const f = rows.get(i.symbol === 'XAU' ? 'hf_XAU' : 'gds_AU9999')
     if (!f || f.length < 14) return []
+    // Sina's field 7 matches the preceding daily close for both hf_XAU and gds_AU9999.
     const price = positive(f[0])
     if (price === null) return []
-    // Sina's field 7 matches the preceding daily close for both hf_XAU and gds_AU9999.
     const previousClose = positive(f[7])
     const asOf = sourceTime(`${f[12]} ${f[6]}`, 'Asia/Shanghai')
     const change = previousClose === null ? null : price - previousClose
@@ -129,6 +172,27 @@ export function parseTencentDaily(raw: unknown, i: Instrument): PricePoint[] {
     return time !== null && price !== null ? [{ time, price }] : []
   })
 }
+export function parseTencentUsDaily(raw: unknown, key: string): PricePoint[] {
+  const root = raw as { code?: number; data?: Record<string, { day?: unknown[]; qfqday?: unknown[] }> }
+  const entry = root?.code === 0 ? root.data?.[key] : undefined
+  const rows = entry?.qfqday ?? entry?.day
+  if (!Array.isArray(rows)) return []
+  return rows.flatMap(row => {
+    if (!Array.isArray(row)) return []
+    const time = dailyTime(row[0], 'America/New_York'), price = positiveValue(row[2])
+    return time !== null && price !== null ? [{ time, price }] : []
+  })
+}
+export function parseSinaFxDaily(body: string): PricePoint[] {
+  const match = /\bvar\s+_data\s*=\s*\("([^"]*)"\)\s*;?\s*$/.exec(body)
+  if (!match) return []
+  return match[1].split('|').flatMap(item => {
+    if (!item) return []
+    const cols = item.split(',')
+    const time = dailyTime(cols[0], 'Asia/Shanghai'), price = positiveValue(cols[4])
+    return time !== null && price !== null ? [{ time, price }] : []
+  })
+}
 export function parseSinaGoldDaily(body: string): PricePoint[] {
   // The response is JSON inside a JSONP wrapper; it must never be evaluated.
   const match = /\bvar\s+_data\s*=\s*\(([\s\S]+)\)\s*;?\s*$/.exec(body)
@@ -178,11 +242,17 @@ export interface MarketProvider {
   quotes(instruments: Instrument[], signal: AbortSignal): Promise<Quote[]>
   series(instrument: Instrument, signal: AbortSignal): Promise<PricePoint[]>
   history?(instrument: Instrument, range: Exclude<ChartRange, '1d'>, signal: AbortSignal): Promise<HistoricalSeries>
+  getUsdCnh?(): { rate: number; asOf: string | null } | null
 }
 export class PublicMarketProvider implements MarketProvider {
   private goldDaily = new Map<string, { points: PricePoint[]; at: number }>()
   private goldDailyPending = new Map<string, Promise<PricePoint[]>>()
+  private fxDaily = new Map<string, { points: PricePoint[]; at: number }>()
+  private fxDailyPending = new Map<string, Promise<PricePoint[]>>()
+  private usQualified = new Map<string, string>()
+  private lastUsdCnh: { rate: number; asOf: string | null } | null = null
   constructor(private fetcher: typeof fetch = fetch, private now: () => number = Date.now) {}
+  getUsdCnh() { return this.lastUsdCnh }
   private async text(url: string, signal: AbortSignal, body?: string, maxBytes = 2_000_000): Promise<string> {
     const hostname = new URL(url).hostname
     if (!NETWORK_DOMAINS.includes(hostname)) throw new Error('行情地址不在允许列表')
@@ -210,18 +280,28 @@ export class PublicMarketProvider implements MarketProvider {
   }
   async quotes(instruments: Instrument[], signal: AbortSignal): Promise<Quote[]> {
     if (!instruments.length) return []
-    const gold = instruments[0].market === 'gold'
-    const query = gold ? instruments.map(i => i.symbol === 'XAU' ? 'hf_XAU' : 'gds_AU9999').join(',') : instruments.map(tencentCode).join(',')
-    const url = gold ? `https://hq.sinajs.cn/list=${query}` : `https://qt.gtimg.cn/q=${query}`
-    const body = await this.text(url, signal)
-    return gold ? parseSina(body, instruments, this.now()) : parseTencent(body, instruments, this.now())
+    const market = instruments[0].market
+    if (market === 'gold' || market === 'fx') {
+      const codes = market === 'gold'
+        ? [...instruments.map(i => i.symbol === 'XAU' ? 'hf_XAU' : 'gds_AU9999'), 'fx_susdcnh']
+        : instruments.map(i => i.symbol === 'USDCNH' ? 'fx_susdcnh' : 'fx_susdcny')
+      const body = await this.text(`https://hq.sinajs.cn/list=${codes.join(',')}`, signal)
+      const fx = parseSinaFxRate(body, 'USDCNH')
+      if (fx) this.lastUsdCnh = fx
+      return parseSina(body, instruments, this.now())
+    }
+    const query = instruments.map(tencentCode).join(',')
+    const body = await this.text(`https://qt.gtimg.cn/q=${query}`, signal)
+    if (market === 'us') for (const [sym, qualified] of extractTencentUsCodes(body)) this.usQualified.set(sym, qualified)
+    return parseTencent(body, instruments, this.now())
   }
   async series(i: Instrument, signal: AbortSignal): Promise<PricePoint[]> {
     if (i.market === 'gold') {
       if (i.symbol !== 'XAU') return []
       return parseGoldSeries(await this.text('https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_data=/GlobalFuturesService.getGlobalFuturesMinLine?symbol=XAU&type=1', signal)).filter(p => p.time <= this.now())
     }
-    const method = i.market === 'us' ? 'UsMinute' : 'minute'
+    if (i.market === 'fx') return []
+    const method = i.market === 'us' ? 'UsMinute' : i.market === 'hk' ? 'hkMinute' : 'minute'
     const text = await this.text(`https://web.ifzq.gtimg.cn/appstock/app/${method}/query?code=${tencentCode(i)}`, signal)
     return parseTencentSeries(JSON.parse(text), i).filter(p => p.time <= this.now())
   }
@@ -248,8 +328,68 @@ export class PublicMarketProvider implements MarketProvider {
     }
     return request
   }
+  private async loadFxDaily(symbol: string, range: Exclude<ChartRange, '1d'>, signal: AbortSignal): Promise<PricePoint[]> {
+    const ttl = range === '5d' ? 60_000 : 600_000
+    const cached = this.fxDaily.get(symbol)
+    if (cached && this.now() - cached.at < ttl) return cached.points
+    let request = this.fxDailyPending.get(symbol)
+    if (!request) {
+      request = (async () => {
+        const body = await this.text(`https://vip.stock.finance.sina.com.cn/forex/api/jsonp.php/var%20_data=/NewForexService.getDayKLine?symbol=fx_s${symbol.toLowerCase()}`, signal)
+        return sanitizePoints(parseSinaFxDaily(body), 8 * DAY, 30_000)
+      })().then(points => {
+        if (points.length) this.fxDaily.set(symbol, { points, at: this.now() })
+        return points
+      }).finally(() => {
+        if (this.fxDailyPending.get(symbol) === request) this.fxDailyPending.delete(symbol)
+      })
+      this.fxDailyPending.set(symbol, request)
+    }
+    return request
+  }
+  private async loadTencentUsFallback(i: Instrument, range: Exclude<ChartRange, '1d'>, signal: AbortSignal): Promise<HistoricalSeries | null> {
+    if (range === '5d') return null
+    let key = i.symbol.startsWith('.') ? `us${i.symbol}` : undefined
+    if (!key) {
+      let qualified = this.usQualified.get(i.symbol.toUpperCase())
+      if (!qualified) {
+        const quoteBody = await this.text(`https://qt.gtimg.cn/q=us${i.symbol}`, signal)
+        for (const [sym, qCode] of extractTencentUsCodes(quoteBody)) this.usQualified.set(sym, qCode)
+        qualified = this.usQualified.get(i.symbol.toUpperCase())
+      }
+      if (!qualified) return null
+      key = `us${qualified}`
+    }
+    const count = range === 'max' ? 2000 : range === '5y' ? 1500 : 320
+    const all: PricePoint[] = []
+    let end = '', partial = false, earliest = Infinity
+    for (let page = 0; page < (range === 'max' ? 8 : 1); page++) {
+      try {
+        const raw = await this.text(`https://web.ifzq.gtimg.cn/appstock/app/usfqkline/get?param=${encodeURIComponent(key)},day,,${end},${count},qfq`, signal)
+        const points = sanitizePoints(parseTencentUsDaily(JSON.parse(raw), key), 8 * DAY, 30_000)
+        if (!points.length) { if (page > 0) partial = true; break }
+        if (points[0].time >= earliest) { partial = true; break }
+        earliest = points[0].time
+        all.push(...points)
+        if (range !== 'max' || points.length < count) break
+        if (page === 7) { partial = true; break }
+        const p = zonedParts(points[0].time, 'America/New_York')
+        end = new Date(Date.UTC(p.year, p.month - 1, p.day - 1)).toISOString().slice(0, 10)
+      } catch (error) {
+        if (!all.length || signal.aborted) throw error
+        partial = true; break
+      }
+    }
+    if (!all.length) return null
+    return {
+      points: selectDailyRange(all, range, 'America/New_York', this.now()),
+      source: '腾讯财经（备用源）',
+      granularity: 'daily',
+      note: `日线前复权收盘价（Yahoo 不可用时自动回退）；当日数据可能未收盘${partial ? '；更早数据暂未获取' : ''}`,
+    }
+  }
   async history(i: Instrument, range: Exclude<ChartRange, '1d'>, signal: AbortSignal): Promise<HistoricalSeries> {
-    if (i.market === 'cn') {
+    if (i.market === 'cn' || i.market === 'hk') {
       if (range === '5d') {
         const raw = await this.text(`https://web.ifzq.gtimg.cn/appstock/app/day/query?code=${tencentCode(i)}`, signal)
         return { points: parseTencentFiveDay(JSON.parse(raw), i).filter(p => p.time <= this.now()), source: '腾讯财经', granularity: 'minute', note: '最近 5 个交易日分时' }
@@ -278,13 +418,40 @@ export class PublicMarketProvider implements MarketProvider {
     }
     if (i.market === 'us') {
       const symbol = yahooSymbol(i)
-      if (!symbol) throw new Error('该美股代码暂不支持历史走势')
-      const period = range === '5d' ? '5d' : range === '1m' ? '1mo' : range === '6m' ? '6mo' : range === 'ytd' ? 'ytd' : range === '5y' ? '5y' : '1y'
-      const daily = range !== '5d'
-      const query = range === 'max' ? `period1=-2208988800&period2=${Math.ceil(this.now() / 1000) + 86400}&interval=1d` : `range=${period}&interval=${daily ? '1d' : '5m'}`
-      const raw = await this.text(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?${query}`, signal, undefined, range === 'max' ? 5_000_000 : 2_000_000)
-      const parsed = parseYahooSeries(JSON.parse(raw), symbol, daily)
-      return { points: daily ? selectDailyRange(parsed, range, 'America/New_York', this.now()) : parsed.filter(p => p.time <= this.now()), source: 'Yahoo Finance', granularity: daily ? 'daily' : 'five-minute', note: daily ? '日线 close · 复权口径以来源为准；当日数据可能未收盘' : '最近 5 个交易日 · 5 分钟采样' }
+      let yahooError: unknown
+      if (symbol) {
+        try {
+          const period = range === '5d' ? '5d' : range === '1m' ? '1mo' : range === '6m' ? '6mo' : range === 'ytd' ? 'ytd' : range === '5y' ? '5y' : '1y'
+          const daily = range !== '5d'
+          const query = range === 'max' ? `period1=-2208988800&period2=${Math.ceil(this.now() / 1000) + 86400}&interval=1d` : `range=${period}&interval=${daily ? '1d' : '5m'}`
+          const raw = await this.text(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?${query}`, signal, undefined, range === 'max' ? 5_000_000 : 2_000_000)
+          const parsed = parseYahooSeries(JSON.parse(raw), symbol, daily)
+          const points = daily ? selectDailyRange(parsed, range, 'America/New_York', this.now()) : parsed.filter(p => p.time <= this.now())
+          if (points.length) return { points, source: 'Yahoo Finance', granularity: daily ? 'daily' : 'five-minute', note: daily ? '日线 close · 复权口径以来源为准；当日数据可能未收盘' : '最近 5 个交易日 · 5 分钟采样' }
+        } catch (error) {
+          yahooError = error
+          if (signal.aborted) throw error
+        }
+      }
+      const fallback = await this.loadTencentUsFallback(i, range, signal).catch(() => null)
+      if (fallback) return fallback
+      if (yahooError) throw yahooError
+      throw new Error('该美股代码暂不支持历史走势')
+    }
+    if (i.market === 'fx') {
+      try {
+        const points = await this.loadFxDaily(i.symbol, range, signal)
+        if (points.length) return { points: selectDailyRange(points, range, 'Asia/Shanghai', this.now()), source: '新浪财经外汇', granularity: 'daily', note: '日线收盘价；汇率 24 小时交易' }
+      } catch (error) {
+        if (signal.aborted || i.symbol !== 'USDCNY') throw error
+      }
+      if (i.symbol === 'USDCNY' && range !== '5d') {
+        const count = range === 'max' ? 2000 : range === '5y' ? 1500 : 320
+        const raw = await this.text(`https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=whUSDCNY,day,,,${count},none`, signal)
+        const points = sanitizePoints(parseTencentDaily(JSON.parse(raw), i), 8 * DAY, 30_000)
+        return { points: selectDailyRange(points, range, 'Asia/Shanghai', this.now()), source: '腾讯财经', granularity: 'daily', note: '日线收盘价' }
+      }
+      return { points: [], source: '新浪财经外汇', granularity: 'daily', note: '该时间范围暂无可用数据' }
     }
     const points = await this.loadGoldDaily(i.symbol, range, signal)
     const source = i.symbol === 'XAU' ? '新浪财经 XAU' : '上海黄金交易所 Au99.99'

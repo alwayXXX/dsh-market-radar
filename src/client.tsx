@@ -1,16 +1,27 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
 import { RadarController } from './controller.ts'
-import { exportConfig, GOLD, validateConfig } from './config.ts'
+import { exportConfig, FX, GOLD, validateConfig } from './config.ts'
 import { PriceChart } from './chart.tsx'
 import { insertSnapshot } from './draft.ts'
-import { formatPercent, formatPrice, formatQuoteTime, quoteTooltip, snapshotText, STATUS_LABEL } from './snapshot.ts'
+import { computeHoldingMetrics, formatPercent, formatPrice, formatQuoteTime, quoteStatusText, quoteTooltip, snapshotText, STATUS_LABEL } from './snapshot.ts'
 import type { InputActions, ClientContext } from './host-types.ts'
 import type { AlertKind, ChartRange, EconomicIndicator, EconomicIndicatorsResult, Instrument, Market, MarketEvent, MarketEventPreview, MarketEventSource, MarketEventsResult, MarketImpact, PriceSeries, Quote, RadarApi, RadarConfig } from './types.ts'
 import styles from './styles.css'
 
 export const name = 'dsh-market-radar-client'
 export const inject = ['slots', 'connection', 'shortcuts']
-const MARKET_LABEL = { gold: '黄金', cn: 'A 股', us: '美股' }
+const MARKET_LABEL: Record<Market, string> = { gold: '黄金', cn: 'A 股', hk: '港股', us: '美股', fx: '汇率' }
+const MARKET_BADGE: Record<Market, string> = { gold: '金', cn: 'A', hk: 'HK', us: 'US', fx: 'FX' }
+const compactSymbol = (i: Instrument) => i.market === 'cn' || i.market === 'hk' ? i.symbol.replace(/^(?:sh|sz|bj|hk)/, '') : i.symbol
+async function saveDesktopNotify(radar: RadarController, enabled: boolean, setNote: (msg: string) => void): Promise<void> {
+  setNote('')
+  if (enabled && typeof Notification !== 'undefined') {
+    let permission = Notification.permission
+    if (permission === 'default') permission = await Notification.requestPermission().catch(() => 'denied' as NotificationPermission)
+    if (permission === 'denied') setNote('系统或浏览器已禁止通知权限，请在系统设置中放行后重试。')
+  }
+  await radar.save(c => { c.desktopNotify = enabled }).catch(() => {})
+}
 function Icon({ name = 'radar', size = 16 }: { name?: string; size?: number }) {
   const paths: Record<string, ReactNode> = {
     radar: <><path d="M3 17 8 11l4 3 8-10"/><path d="M3 4v16h18"/></>,
@@ -41,7 +52,7 @@ function BottomBar({ radar }: { radar: RadarController }) {
   if (radar.hidden) return null
   const { config, quotes } = state.snapshot
   const unread = state.snapshot.alerts.filter(alert => !alert.read).length
-  return <div className="mr-root mr-bar" data-market-radar="" data-colors={config.colorMode}>
+  return <div className="mr-root mr-bar" data-market-radar="" data-colors={config.colorMode} data-minimal={config.minimalBar ? 'true' : undefined}>
     <button className="mr-brand-button" onClick={() => radar.setOpen(!state.open)} title="打开行情雷达"><Icon size={14}/><span>行情雷达</span></button>
     <div className="mr-tickers">
       {config.pinned.map(id => {
@@ -51,7 +62,7 @@ function BottomBar({ radar }: { radar: RadarController }) {
         const q = original && !state.connected ? { ...original, status: 'error' as const } : original
         const name = displayName(i, q)
         return <button className="mr-ticker" key={id} onClick={() => { window.dispatchEvent(new CustomEvent('market-radar-select', { detail: id })); radar.setOpen(true) }} title={quoteTooltip(name, q, state.connected ? state.snapshot.errors?.[id] : '连接失败')}>
-          <span className="mr-ticker-name">{i.market === 'gold' ? i.symbol : name}</span><strong>{formatPrice(q?.price)}</strong><Change quote={q}/>{(!state.connected || state.snapshot.errors?.[id] || (q && q.status !== 'live')) && <span className="mr-stale-dot" aria-label={!state.connected || state.snapshot.errors?.[id] ? '连接失败' : STATUS_LABEL[q!.status]}/>}
+          <span className="mr-ticker-name">{config.minimalBar ? compactSymbol(i) : i.market === 'gold' ? i.symbol : name}</span><strong>{formatPrice(q?.price)}</strong><Change quote={q}/>{(!state.connected || state.snapshot.errors?.[id] || (q && q.status !== 'live')) && <span className="mr-stale-dot" aria-label={!state.connected || state.snapshot.errors?.[id] ? '连接失败' : quoteStatusText(q!)}/>}
         </button>
       })}
       {!config.pinned.length && <button className="mr-ticker" onClick={() => radar.setOpen(true)}>添加重点自选</button>}
@@ -83,8 +94,11 @@ function AddInstrument({ radar, done }: { radar: RadarController; done: () => vo
   return <section className="mr-section"><h3>添加自选</h3><p className="mr-muted">核对市场与标的名称后，加入你的自选。</p>
     <form onSubmit={e => { void find(e) }}>
       <label>市场<select value={market} onChange={e => { query.current++; setFinding(false); setMarket(e.target.value as Market); setCandidates([]); setSymbol(''); setError('') }}>{Object.entries(MARKET_LABEL).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
-      <label>代码{market === 'gold' ? <select value={symbol} onChange={e => { query.current++; setFinding(false); setSymbol(e.target.value); setCandidates([]); setError('') }}><option value="">请选择黄金报价</option>{GOLD.map(i => <option key={i.id} value={i.symbol}>{i.name} · {i.symbol}</option>)}</select> : <input autoFocus value={symbol} placeholder={market === 'cn' ? '600519 / sh600519 / 000001' : 'AAPL / VOO / QQQM / .INX'} maxLength={20} onChange={e => { query.current++; setFinding(false); setSymbol(e.target.value); setCandidates([]); setError('') }}/>}</label>
+      <label>代码{market === 'gold' || market === 'fx'
+        ? <select value={symbol} onChange={e => { query.current++; setFinding(false); setSymbol(e.target.value); setCandidates([]); setError('') }}><option value="">{market === 'gold' ? '请选择黄金报价' : '请选择汇率报价'}</option>{(market === 'gold' ? GOLD : FX).map(i => <option key={i.id} value={i.symbol}>{i.name} · {i.symbol}</option>)}</select>
+        : <input autoFocus value={symbol} placeholder={market === 'cn' ? '600519 / sh600519 / 000001' : market === 'hk' ? '00700 / 700 / HSI / HSTECH' : 'AAPL / VOO / BRK.B / .INX'} maxLength={20} onChange={e => { query.current++; setFinding(false); setSymbol(e.target.value); setCandidates([]); setError('') }}/>}</label>
       {market === 'cn' && <p className="mr-muted">六位代码可查询候选；上证指数与平安银行均为 000001，请核对交易所。</p>}
+      {market === 'hk' && <p className="mr-muted">港股支持 5 位数字代码（如 00700、700）及恒生指数 HSI、HSTECH、HSCEI。</p>}
       <button className="mr-button mr-primary" disabled={!symbol.trim() || finding || !state.connected}>{finding ? '正在查找…' : '查找标的'}</button>
     </form>
     {error && <p className="mr-error" role="alert">{error}</p>}
@@ -101,9 +115,12 @@ function Rules({ radar, instrumentId }: { radar: RadarController; instrumentId?:
   const [value, setValue] = useState('')
   const [cooldown, setCooldown] = useState('15')
   const [error, setError] = useState('')
+  const [notifyNote, setNotifyNote] = useState('')
   const selectedId = config.instruments.some(i => i.id === id) ? id : (config.instruments[0]?.id ?? '')
   const rules = config.alerts.filter(a => !instrumentId || a.instrumentId === selectedId)
   return <section className="mr-section"><h3>提醒规则</h3><p className="mr-muted">以最新有效报价判断；先建立基线，再在穿越阈值时提醒。隐藏模式下静音。</p>
+    <div className="mr-setting-toggle"><label className="mr-switch"><input type="checkbox" checked={!!config.desktopNotify} disabled={state.busy} onChange={e => { void saveDesktopNotify(radar, e.target.checked, setNotifyNote) }}/><span><strong>触发时发送系统桌面通知</strong><small>隐藏模式下依旧静音；需系统允许桌面通知权限。</small></span></label></div>
+    {notifyNote && <p className="mr-muted" role="status">{notifyNote}</p>}
     <form onSubmit={e => {
       e.preventDefault(); setError('')
       if (!selectedId) return
@@ -126,15 +143,21 @@ function Rules({ radar, instrumentId }: { radar: RadarController; instrumentId?:
 }
 function Settings({ radar }: { radar: RadarController }) {
   const state = useRadar(radar)
+  const config = state.snapshot.config
   const [pending, setPending] = useState<RadarConfig | null>(null)
   const [error, setError] = useState('')
+  const [notifyNote, setNotifyNote] = useState('')
   const input = useRef<HTMLInputElement>(null)
   return <section className="mr-section"><h3>显示与备份</h3>
-    <label>涨跌颜色<select value={state.snapshot.config.colorMode} disabled={state.busy} onChange={e => { const colorMode = e.target.value as RadarConfig['colorMode']; void radar.save(c => { c.colorMode = colorMode }).catch(() => {}) }}><option value="red-up">红涨绿跌</option><option value="green-up">绿涨红跌</option></select></label>
+    <label>涨跌颜色<select value={config.colorMode} disabled={state.busy} onChange={e => { const colorMode = e.target.value as RadarConfig['colorMode']; void radar.save(c => { c.colorMode = colorMode }).catch(() => {}) }}><option value="red-up">红涨绿跌</option><option value="green-up">绿涨红跌</option></select></label>
+    <div className="mr-setting-toggle"><label className="mr-switch"><input type="checkbox" checked={!!config.minimalBar} disabled={state.busy} onChange={e => { const v = e.target.checked; void radar.save(c => { c.minimalBar = v }).catch(() => {}) }}/><span><strong>底栏防窥极简模式</strong><small>底栏只展示标的代码与灰阶数字，隐藏中文名和红绿涨跌色。</small></span></label></div>
+    <div className="mr-setting-toggle"><label className="mr-switch"><input type="checkbox" checked={!!config.hideHoldings} disabled={state.busy} onChange={e => { const v = e.target.checked; void radar.save(c => { c.hideHoldings = v }).catch(() => {}) }}/><span><strong>隐藏持仓金额与盈亏</strong><small>开启后，自选列表、详情与 AI 对话读取对成本及盈亏统一脱敏。</small></span></label></div>
+    <div className="mr-setting-toggle"><label className="mr-switch"><input type="checkbox" checked={!!config.desktopNotify} disabled={state.busy} onChange={e => { void saveDesktopNotify(radar, e.target.checked, setNotifyNote) }}/><span><strong>系统桌面通知提醒</strong><small>到达阈值时同步弹出系统级通知，隐藏模式下强制静音。</small></span></label></div>
+    {notifyNote && <p className="mr-muted" role="status">{notifyNote}</p>}
     <div className="mr-setting-note"><Icon name="hide"/><div><strong>一键隐藏并静音</strong><p>Ctrl / ⌘ + Shift + F9 隐藏或恢复，仅在 DSH 窗口获得焦点时生效。</p></div></div>
     <p className="mr-muted">可在宿主的快捷键设置中查找“行情雷达：隐藏或恢复”并修改绑定；macOS 默认为 Command + Shift + F9。</p>
     <div className="mr-button-row"><button className="mr-button" onClick={() => {
-      const url = URL.createObjectURL(new Blob([exportConfig(state.snapshot.config)], { type: 'application/json' }))
+      const url = URL.createObjectURL(new Blob([exportConfig(config)], { type: 'application/json' }))
       const link = document.createElement('a'); link.href = url; link.download = `dsh-market-radar-${new Date().toISOString().slice(0, 10)}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 10_000)
     }}><Icon name="download"/>导出配置</button><button className="mr-button" onClick={() => input.current?.click()}><Icon name="upload"/>导入配置</button></div>
     <input hidden ref={input} type="file" accept=".json,application/json" onChange={e => {
@@ -145,7 +168,7 @@ function Settings({ radar }: { radar: RadarController }) {
     }}/>
     {pending && <div className="mr-import-preview"><strong>确认替换当前配置</strong><p>{pending.instruments.length} 个自选 · {pending.alerts.length} 条提醒。保留当前隐藏状态。</p><div className="mr-button-row"><button className="mr-button" onClick={() => setPending(null)}>取消</button><button className="mr-button mr-primary" disabled={state.busy} onClick={() => { void radar.save(c => { Object.assign(c, pending, { revision: c.revision, hidden: c.hidden }) }).then(() => { setPending(null); radar.notify('配置已导入'); void radar.refresh() }).catch(() => {}) }}>确认导入</button></div></div>}
     {error && <p className="mr-error" role="alert">{error}</p>}
-    <div className="mr-source-note"><h3>数据与运行</h3><p>股票报价来自腾讯财经，黄金报价来自新浪财经；历史走势还可能来自 Yahoo Finance 或上海黄金交易所，图表下方标明实际来源。免费数据可能存在延迟或暂时不可用。</p><p>监测在 DSH 运行且电脑保持唤醒时进行。自选和提醒保存在本机当前 profile。</p><p>使用常规交易时段判断休市，节假日及临时休市可能显示为“报价已延迟”。</p></div>
+    <div className="mr-source-note"><h3>数据与运行</h3><p>A 股、港股与美股报价来自腾讯财经，黄金与汇率来自新浪财经；美股走势主源为 Yahoo Finance，不可用时自动回退腾讯财经；黄金与外汇日线还可能来自上海黄金交易所。免费数据可能存在延迟或暂时不可用。</p><p>监测在 DSH 运行且电脑保持唤醒时进行。自选、持仓和提醒保存在本机当前 profile。</p><p>使用常规交易时段判断休市，美股同时区分盘前与盘后提示；节假日及临时休市可能显示为“报价已延迟”。</p></div>
   </section>
 }
 const EVENT_SOURCE_LABEL = { fed: '美联储', bls: '美国劳工统计局', nyfed: '纽约联储日历', nbs: '国家统计局' }
@@ -260,9 +283,14 @@ function MarketEventList({ market, load, preview }: { market: Market; load: Rada
 
 function MarketEventsDisclosure({ market, load, preview }: { market: Market; load: RadarApi['marketEvents']; preview: RadarApi['marketEventPreview'] }) {
   const [expanded, setExpanded] = useState(false)
+  const [hkFeed, setHkFeed] = useState<'us' | 'cn'>('us')
+  const feedMarket: Market = market === 'hk' ? hkFeed : market
   return <details className="mr-market-events" onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary>市场事件<Icon name="arrow" size={13}/></summary>
-    {expanded && <MarketEventList market={market} load={load} preview={preview}/>}
+    {expanded && <>
+      {market === 'hk' && <div className="mr-event-content"><div className="mr-event-switcher" role="tablist" aria-label="港股关联事件源"><button type="button" role="tab" aria-selected={hkFeed === 'us'} className={hkFeed === 'us' ? 'mr-selected' : ''} onClick={() => setHkFeed('us')}>美联储与美国 CPI</button><button type="button" role="tab" aria-selected={hkFeed === 'cn'} className={hkFeed === 'cn' ? 'mr-selected' : ''} onClick={() => setHkFeed('cn')}>中国宏观发布</button></div></div>}
+      <MarketEventList market={feedMarket} load={load} preview={preview}/>
+    </>}
   </details>
 }
 
@@ -338,6 +366,61 @@ function SnapshotPreview({ radar, preview, onClose }: { radar: RadarController; 
   }}>放入对话</button></div>{!state.draftReady && <p className="mr-muted">请先打开一个可编辑的 DSH 对话。</p>}</div>
 }
 
+function HoldingDetails({ radar, instrument, quote, hideHoldings }: { radar: RadarController; instrument: Instrument; quote?: Quote; hideHoldings?: boolean }) {
+  const state = useRadar(radar)
+  const [cost, setCost] = useState(instrument.costPrice !== undefined ? String(instrument.costPrice) : '')
+  const [shares, setShares] = useState(instrument.shares !== undefined ? String(instrument.shares) : '')
+  const [error, setError] = useState('')
+  useEffect(() => {
+    setCost(instrument.costPrice !== undefined ? String(instrument.costPrice) : '')
+    setShares(instrument.shares !== undefined ? String(instrument.shares) : '')
+    setError('')
+  }, [instrument.id, instrument.costPrice, instrument.shares])
+  const metrics = computeHoldingMetrics(instrument, quote)
+  return <details className="mr-holdings"><summary><span>持仓成本与盈亏{metrics ? ` · ${hideHoldings ? '****' : formatPercent(metrics.costReturnPercent)}` : ''}</span><Icon name="arrow" size={13}/></summary>
+    <div className="mr-holdings-body">
+      {metrics && <div className="mr-holdings-grid">
+        <div><span>成本价</span><strong>{hideHoldings ? '****' : `${formatPrice(instrument.costPrice)} ${instrument.currency}`}</strong></div>
+        <div><span>持仓涨跌</span><strong className={hideHoldings ? undefined : metrics.costReturnPercent >= 0 ? 'mr-up' : 'mr-down'}>{hideHoldings ? '****' : formatPercent(metrics.costReturnPercent)}</strong></div>
+        {metrics.totalPnl !== undefined && <>
+          <div><span>持仓市值</span><strong>{hideHoldings ? '****' : `${formatPrice(metrics.marketValue)} ${instrument.currency}`}</strong></div>
+          <div><span>浮动盈亏</span><strong className={hideHoldings ? undefined : metrics.totalPnl >= 0 ? 'mr-up' : 'mr-down'}>{hideHoldings ? '****' : `${metrics.totalPnl >= 0 ? '+' : ''}${formatPrice(metrics.totalPnl)} ${instrument.currency}`}</strong></div>
+        </>}
+      </div>}
+      <form onSubmit={e => {
+        e.preventDefault(); setError('')
+        const nextCost = Number(cost)
+        if (!Number.isFinite(nextCost) || nextCost <= 0) { setError('请输入正数成本价'); return }
+        const rawShares = shares.trim()
+        const nextShares = rawShares ? Number(rawShares) : undefined
+        if (nextShares !== undefined && (!Number.isFinite(nextShares) || nextShares <= 0)) { setError('持仓数量留空或输入正数'); return }
+        void radar.save(c => {
+          const target = c.instruments.find(v => v.id === instrument.id)
+          if (!target) return
+          target.costPrice = nextCost
+          if (nextShares !== undefined) target.shares = nextShares
+          else delete target.shares
+        }).then(() => radar.notify('已保存持仓信息')).catch(() => {})
+      }}>
+        <div className="mr-form-row">
+          <label>成本价（{instrument.currency}/{instrument.unit}）<input type="number" min="0" step="any" value={cost} onChange={e => setCost(e.target.value)} placeholder="例如 1500"/></label>
+          <label>数量（{instrument.unit}，可选）<input type="number" min="0" step="any" value={shares} onChange={e => setShares(e.target.value)} placeholder="留空仅算收益率"/></label>
+        </div>
+        {error && <p className="mr-error">{error}</p>}
+        <div className="mr-button-row">
+          <button className="mr-button mr-primary" disabled={state.busy || !state.connected}>保存持仓</button>
+          {instrument.costPrice !== undefined && <button type="button" className="mr-button" disabled={state.busy || !state.connected} onClick={() => {
+            void radar.save(c => {
+              const target = c.instruments.find(v => v.id === instrument.id)
+              if (target) { delete target.costPrice; delete target.shares }
+            }).then(() => radar.notify('已清除持仓')).catch(() => {})
+          }}>清除持仓</button>}
+        </div>
+      </form>
+    </div>
+  </details>
+}
+
 function InstrumentDetail({ radar, instrument, onBack, onRules }: { radar: RadarController; instrument: Instrument; onBack: () => void; onRules: () => void }) {
   const state = useRadar(radar)
   const [series, setSeries] = useState<PriceSeries | null>(null)
@@ -359,17 +442,20 @@ function InstrumentDetail({ radar, instrument, onBack, onRules }: { radar: Radar
   const original = state.snapshot.quotes[instrument.id]
   const quote = original && !state.connected ? { ...original, status: 'error' as const } : original
   const displayInstrument = quote?.instrument ?? instrument
+  const spread = (instrument.id === 'gold:XAU' || instrument.id === 'gold:AU9999') ? state.snapshot.goldSpread : undefined
   return <section className="mr-detail"><button className="mr-text-button mr-back" onClick={onBack}><Icon name="back"/>返回自选</button>
     <div className="mr-detail-heading"><div><span className={`mr-market-tag mr-tag-${instrument.market}`}>{MARKET_LABEL[instrument.market]}</span><h3>{displayInstrument.name}</h3><p>{displayInstrument.symbol} · {displayInstrument.currency}/{displayInstrument.unit}</p></div><IconButton icon="bell" label="设置此标的提醒" onClick={onRules}/></div>
     <div className="mr-detail-price"><strong>{formatPrice(quote?.price)}</strong><Change quote={quote}/></div>
-    <div className="mr-detail-status"><span className={`mr-status mr-status-${quote?.status ?? 'unknown'}`}>{quote ? STATUS_LABEL[quote.status] : '等待报价'}</span>{quote?.asOf && <span>{formatQuoteTime(displayInstrument, quote.asOf) ?? '时间未知'}</span>}</div>
+    <div className="mr-detail-status"><span className={`mr-status mr-status-${quote?.status ?? 'unknown'}`}>{quote ? quoteStatusText(quote) : '等待报价'}</span>{quote?.asOf && <span>{formatQuoteTime(displayInstrument, quote.asOf) ?? '时间未知'}</span>}</div>
+    {spread && <div className="mr-spread-card"><strong>沪金内外盘价差：{spread.spreadPerGram >= 0 ? '+' : ''}{spread.spreadPerGram.toFixed(2)} 元/克（{formatPercent(spread.spreadPercent)}）</strong><span>伦敦金按 USD/CNH {spread.usdCnh.toFixed(4)} 折合 {spread.xauCnyPerGram.toFixed(2)} 元/克（参考金交所 1 盎司 = 31.1035 克）</span></div>}
     {state.snapshot.errors?.[instrument.id] && <p className="mr-error">{state.snapshot.errors[instrument.id]}</p>}
     <div className="mr-chart-title"><h4>价格走势</h4><span>{instrument.market === 'us' ? '纽约时间' : '北京时间'}</span></div>
     <div className="mr-chart-ranges" role="group" aria-label="走势时间范围">{([['1d', '1天'], ['5d', '5天'], ['1m', '1月'], ['6m', '半年'], ['ytd', 'YTD'], ['1y', '1年'], ['5y', '5年'], ['max', 'Max']] as const).map(([value, label]) => <button key={value} type="button" title={value === 'ytd' ? '年初至今' : value === 'max' ? '当前接口及请求上限内的历史' : undefined} className={range === value ? 'mr-selected' : ''} aria-pressed={range === value} onClick={() => setRange(value)}>{label}</button>)}</div>
     {series?.instrumentId === instrument.id && series.range === range ? <PriceChart key={`${instrument.id}:${range}`} series={series} instrument={displayInstrument}/> : <div className="mr-chart-empty">{error || '正在读取走势…'}</div>}
+    <HoldingDetails radar={radar} instrument={instrument} quote={quote} hideHoldings={state.snapshot.config.hideHoldings}/>
     <MarketEventsDisclosure market={instrument.market} load={radar.api.marketEvents} preview={radar.api.marketEventPreview}/>
     <div className="mr-detail-data"><div><span>昨收</span><strong>{formatPrice(quote?.previousClose ?? undefined)}</strong></div><div><span>涨跌额</span><strong>{quote?.change == null ? '—' : `${quote.change >= 0 ? '+' : ''}${formatPrice(quote.change)}`}</strong></div><div><span>来源</span><strong>{quote?.source ?? '—'}</strong></div></div>
-    <button className="mr-button mr-primary mr-full" disabled={!quote || !state.connected || quote.status === 'error'} onClick={() => { if (quote) setPreview(snapshotText([quote])) }}><Icon name="chat"/>准备行情快照</button>
+    <button className="mr-button mr-primary mr-full" disabled={!quote || !state.connected || quote.status === 'error'} onClick={() => { if (quote) setPreview(snapshotText([quote], { goldSpread: spread, hideHoldings: state.snapshot.config.hideHoldings })) }}><Icon name="chat"/>准备行情快照</button>
     {preview && <SnapshotPreview radar={radar} preview={preview} onClose={() => setPreview('')}/>}
   </section>
 }
@@ -405,28 +491,29 @@ function Dashboard({ radar }: { radar: RadarController }) {
   return <div className="mr-root mr-overlay" data-market-radar="" data-colors={config.colorMode}>
     {!state.bottomMounted && state.connected && <button className="mr-fallback" title="打开行情雷达" onClick={() => radar.setOpen(!state.open)}><Icon/><span>行情</span></button>}
     {state.open && <aside className="mr-panel" ref={panel} role="dialog" aria-modal="false" aria-label="行情雷达" onPointerDown={e => { if (!(e.target instanceof Element && e.target.closest('details.mr-row-menu'))) for (const el of panel.current?.querySelectorAll('details.mr-row-menu[open]') ?? []) el.removeAttribute('open') }}>
-      <header className="mr-header"><div className="mr-header-title"><span className="mr-logo"><Icon size={20}/></span><div><h2>行情雷达</h2><p>黄金 · A 股 · 美股</p></div></div><div className="mr-header-actions"><IconButton icon="refresh" label="刷新行情" disabled={state.busy} onClick={() => { void radar.refresh() }}/><IconButton icon="hide" label="隐藏行情并静音（Ctrl/⌘+Shift+F9 恢复）" onClick={() => { void radar.toggleHidden() }}/><IconButton icon="close" label="关闭看板" onClick={() => radar.setOpen(false)}/></div></header>
+      <header className="mr-header"><div className="mr-header-title"><span className="mr-logo"><Icon size={20}/></span><div><h2>行情雷达</h2><p>黄金 · A 股 · 港股 · 美股 · 汇率</p></div></div><div className="mr-header-actions"><IconButton icon="refresh" label="刷新行情" disabled={state.busy} onClick={() => { void radar.refresh() }}/><IconButton icon="hide" label="隐藏行情并静音（Ctrl/⌘+Shift+F9 恢复）" onClick={() => { void radar.toggleHidden() }}/><IconButton icon="close" label="关闭看板" onClick={() => radar.setOpen(false)}/></div></header>
       <nav className="mr-navigation" aria-label="看板页面"><button className={page === 'list' ? 'mr-selected' : ''} onClick={() => { setPage('list'); setSelected(null) }}>自选行情</button><button className={page === 'rules' ? 'mr-selected' : ''} onClick={() => { rulesFor.current = undefined; setPage('rules') }}><Icon name="bell" size={14}/>提醒{state.snapshot.alerts.some(a => !a.read) && <span className="mr-nav-count">{state.snapshot.alerts.filter(a => !a.read).length}</span>}</button><button className={page === 'settings' ? 'mr-selected' : ''} onClick={() => setPage('settings')}><Icon name="settings" size={14}/>设置</button></nav>
       {(state.error || state.snapshot.storageError || !state.connected) && <div className="mr-banner" role="status">{state.error || state.snapshot.storageError || '正在连接行情服务…'}</div>}
       {state.notice && <div className="mr-success" role="status">{state.notice}</div>}
       <div className="mr-panel-scroll">
         {page === 'add' ? <AddInstrument radar={radar} done={() => { setPage('list'); setSelected(null) }}/> : page === 'settings' ? <Settings radar={radar}/> : page === 'rules' ? <Rules key={rulesFor.current ?? 'all'} radar={radar} instrumentId={rulesFor.current}/> : instrument ? <InstrumentDetail key={instrument.id} radar={radar} instrument={instrument} onBack={() => setSelected(null)} onRules={() => { rulesFor.current = instrument.id; setPage('rules') }}/> : <>
-          <div className="mr-list-toolbar"><div className="mr-market-tabs" role="tablist" aria-label="市场筛选">{(['all', 'gold', 'cn', 'us'] as const).map(id => <button role="tab" aria-selected={tab === id} key={id} className={tab === id ? 'mr-selected' : ''} onClick={() => setTab(id)}>{id === 'all' ? '全部' : MARKET_LABEL[id]}</button>)}</div><IconButton icon="plus" label="添加自选" onClick={() => setPage('add')}/></div>
+          <div className="mr-list-toolbar"><div className="mr-market-tabs" role="tablist" aria-label="市场筛选">{(['all', 'gold', 'cn', 'hk', 'us', 'fx'] as const).map(id => <button role="tab" aria-selected={tab === id} key={id} className={tab === id ? 'mr-selected' : ''} onClick={() => setTab(id)}>{id === 'all' ? '全部' : MARKET_LABEL[id]}</button>)}</div><IconButton icon="plus" label="添加自选" onClick={() => setPage('add')}/></div>
           <div className="mr-list-columns"><span>标的 / 代码</span><span>价格 / 涨跌幅</span></div>
           <div className="mr-watchlist">{list.map(i => {
             const original = state.snapshot.quotes[i.id]
             const quote = original && !state.connected ? { ...original, status: 'error' as const } : original
             const name = displayName(i, quote)
             const pinned = config.pinned.includes(i.id)
+            const holding = computeHoldingMetrics(i, quote)
             const closeMenus = (current?: Element | null) => {
               for (const el of panel.current?.querySelectorAll('details.mr-row-menu[open]') ?? []) if (el !== current) el.removeAttribute('open')
             }
-            return <div className="mr-quote-row" key={i.id}><button className="mr-quote-main" onClick={() => setSelected(i.id)}><div className="mr-quote-label"><span className={`mr-market-letter mr-tag-${i.market}`}>{i.market === 'gold' ? '金' : i.market === 'cn' ? 'A' : 'US'}</span><div><strong>{name}</strong><span>{i.symbol}<span className="mr-inline-dot">·</span>{quote ? STATUS_LABEL[quote.status] : state.snapshot.errors?.[i.id] ? '连接失败' : '等待报价'}</span></div></div><div className="mr-quote-value"><strong>{formatPrice(quote?.price)}</strong><Change quote={quote}/></div></button><IconButton icon="pin" label={pinned ? `取消固定 ${name}` : `固定 ${name} 到行情条`} active={pinned} disabled={state.busy} onClick={() => {
+            return <div className="mr-quote-row" key={i.id}><button className="mr-quote-main" onClick={() => setSelected(i.id)}><div className="mr-quote-label"><span className={`mr-market-letter mr-tag-${i.market}`}>{MARKET_BADGE[i.market]}</span><div><strong>{name}</strong><span>{compactSymbol(i)}<span className="mr-inline-dot">·</span>{quote ? quoteStatusText(quote) : state.snapshot.errors?.[i.id] ? '连接失败' : '等待报价'}{holding ? (!config.hideHoldings ? ` · 持仓 ${formatPercent(holding.costReturnPercent)}` : ' · 已设持仓') : ''}</span></div></div><div className="mr-quote-value"><strong>{formatPrice(quote?.price)}</strong><Change quote={quote}/></div></button><IconButton icon="pin" label={pinned ? `取消固定 ${name}` : `固定 ${name} 到行情条`} active={pinned} disabled={state.busy} onClick={() => {
               void radar.save(c => { if (pinned) c.pinned = c.pinned.filter(id => id !== i.id); else { if (c.pinned.length >= 3) throw new Error('行情条已固定三只标的，请先取消一只'); c.pinned.push(i.id) } }).catch(() => {})
             }}/><details className="mr-row-menu" onToggle={e => { if (e.currentTarget.open) closeMenus(e.currentTarget) }}><summary aria-label={`管理 ${name}`}>···</summary><div><button disabled={state.busy || config.instruments[0]?.id === i.id} onClick={() => { closeMenus(); void radar.save(c => { const at = c.instruments.findIndex(v => v.id === i.id); if (at > 0) [c.instruments[at - 1], c.instruments[at]] = [c.instruments[at], c.instruments[at - 1]] }).catch(() => {}) }}>上移</button><button disabled={state.busy || config.instruments.at(-1)?.id === i.id} onClick={() => { closeMenus(); void radar.save(c => { const at = c.instruments.findIndex(v => v.id === i.id); if (at >= 0 && at < c.instruments.length - 1) [c.instruments[at], c.instruments[at + 1]] = [c.instruments[at + 1], c.instruments[at]] }).catch(() => {}) }}>下移</button><button onClick={() => { closeMenus(); rulesFor.current = i.id; setPage('rules') }}>设置提醒</button><button className="mr-danger-text" disabled={state.busy} onClick={() => { closeMenus(); void radar.save(c => { c.instruments = c.instruments.filter(v => v.id !== i.id); c.pinned = c.pinned.filter(id => id !== i.id); c.alerts = c.alerts.filter(a => a.instrumentId !== i.id) }).catch(() => {}) }}>移出自选</button></div></details></div>
           })}</div>
           {!list.length && <div className="mr-empty"><Icon size={30}/><h3>这里还没有自选</h3><p>添加你关注的标的，价格就在手边。</p><button className="mr-button mr-primary" onClick={() => setPage('add')}><Icon name="plus"/>添加自选</button></div>}
-          <div className="mr-group-snapshot"><button className="mr-button mr-full" disabled={!state.connected || !config.pinned.length || config.pinned.some(id => !state.snapshot.quotes[id] || state.snapshot.errors?.[id])} onClick={() => setPreview(snapshotText(config.pinned.map(id => state.snapshot.quotes[id])))}><Icon name="chat"/>准备重点自选快照</button>{!config.pinned.length ? <p className="mr-muted">固定自选到底部行情条后可生成快照。</p> : (!state.connected || config.pinned.some(id => !state.snapshot.quotes[id] || state.snapshot.errors?.[id])) && <p className="mr-muted">等待所有重点自选的报价连接后生成快照。</p>}{preview && <SnapshotPreview radar={radar} preview={preview} onClose={() => setPreview('')}/>}</div>
+          <div className="mr-group-snapshot"><button className="mr-button mr-full" disabled={!state.connected || !config.pinned.length || config.pinned.some(id => !state.snapshot.quotes[id] || state.snapshot.errors?.[id])} onClick={() => setPreview(snapshotText(config.pinned.map(id => state.snapshot.quotes[id]), { goldSpread: state.snapshot.goldSpread, hideHoldings: config.hideHoldings }))}><Icon name="chat"/>准备重点自选快照</button>{!config.pinned.length ? <p className="mr-muted">固定自选到底部行情条后可生成快照。</p> : (!state.connected || config.pinned.some(id => !state.snapshot.quotes[id] || state.snapshot.errors?.[id])) && <p className="mr-muted">等待所有重点自选的报价连接后生成快照。</p>}{preview && <SnapshotPreview radar={radar} preview={preview} onClose={() => setPreview('')}/>}</div>
           <EconomicIndicators load={radar.api.economicIndicators} preview={radar.api.economicIndicatorPreview}/>
           <button className="mr-add-row" onClick={() => setPage('add')}><Icon name="plus"/>添加自选标的</button>
           <div className="mr-list-tip"><Icon name="pin" size={13}/><span>固定最多三只到行情条，点击任意标的查看走势。</span></div>

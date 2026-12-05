@@ -26,8 +26,23 @@ export class RadarController {
   private lastAckVisible = false
   private visibilityInFlight: Promise<void> | null = null
   private visibilityPending: { visible: boolean; forceHeartbeat: boolean } | null = null
+  private seenAlerts = new Set<string>()
+  private alertsPrimed = false
+  private lastAlertsEpoch?: string
   readonly clientId = `radar-${crypto.randomUUID()}`
-  constructor(readonly api: RadarApi) {}
+  constructor(readonly api: RadarApi, private notifyDesktop?: (title: string, body: string, tag: string) => void) {}
+  private emitDesktopNotification(title: string, body: string, tag: string): void {
+    if (this.notifyDesktop) { this.notifyDesktop(title, body, tag); return }
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
+    try {
+      const item = new Notification(title, { body, tag })
+      item.onclick = () => {
+        window.focus?.()
+        window.dispatchEvent(new Event('market-radar-alerts'))
+        this.setOpen(true)
+      }
+    } catch { /* Ignore environments that block direct Notification construction. */ }
+  }
   getSnapshot = (): ViewState => this.state
   subscribe = (fn: () => void): (() => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn) } }
   patch(value: Partial<ViewState>): void {
@@ -85,6 +100,19 @@ export class RadarController {
       if (currentEpoch) this.retiredAlertEpochs.add(currentEpoch)
     }
     if (snapshot.alertsEpoch === this.state.snapshot.alertsEpoch && (snapshot.alertsRevision ?? 0) < (this.state.snapshot.alertsRevision ?? 0)) snapshot = { ...snapshot, alerts: this.state.snapshot.alerts, alertsRevision: this.state.snapshot.alertsRevision }
+    if (!this.alertsPrimed || (snapshot.alertsEpoch && snapshot.alertsEpoch !== this.lastAlertsEpoch)) {
+      this.alertsPrimed = true
+      this.lastAlertsEpoch = snapshot.alertsEpoch
+      this.seenAlerts = new Set(snapshot.alerts.map(a => a.id))
+    } else {
+      for (const alert of snapshot.alerts) {
+        if (this.seenAlerts.has(alert.id)) continue
+        this.seenAlerts.add(alert.id)
+        if (!alert.read && snapshot.config.desktopNotify && !this.hidden) {
+          this.emitDesktopNotification('行情雷达提醒', alert.text, alert.id)
+        }
+      }
+    }
     if (this.state.connected && JSON.stringify(this.state.snapshot) === JSON.stringify(snapshot)) return
     if (!this.state.connected) this.patch({ error: '' })
     this.patch({ snapshot, connected: true })

@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { defaultConfig, instrumentFor } from '../src/config.ts'
 import { RadarEngine } from '../src/engine.ts'
 import { sourceTime } from '../src/market-time.ts'
-import { parseSgeDaily, parseSinaGoldDaily, parseTencentDaily, parseTencentFiveDay, parseYahooSeries, PublicMarketProvider, selectDailyRange, yahooSymbol, type MarketProvider } from '../src/providers.ts'
+import { parseSgeDaily, parseSinaFxDaily, parseSinaGoldDaily, parseTencentDaily, parseTencentFiveDay, parseTencentUsDaily, parseYahooSeries, PublicMarketProvider, selectDailyRange, yahooSymbol, type MarketProvider } from '../src/providers.ts'
 import type { ConfigStore } from '../src/storage.ts'
 
 const cn = instrumentFor('cn', 'sh600519')
@@ -222,4 +222,50 @@ test('gold daily loader skips caching empty responses and sends source-specific 
   assert.deepEqual(auHistory.points.map(p => p.price), [837.55])
   assert.equal(referers.get('stock2.finance.sina.com.cn'), 'https://finance.sina.com.cn/')
   assert.equal(referers.get('www.sge.com.cn'), 'https://www.sge.com.cn/')
+})
+
+test('US history falls back cleanly from Yahoo to Tencent qfq daily for stocks and indices', async () => {
+  const fetcher: typeof fetch = async input => {
+    const url = String(input)
+    if (url.includes('query1.finance.yahoo.com')) return new Response('rate limited', { status: 429 })
+    if (url.includes('qt.gtimg.cn')) {
+      return new Response('v_usVOO="200~标普500 ETF-Vanguard~VOO.AM~669.37~679.48~674.89~7005106~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~2026-12-04 16:00:01~-10.11~-1.49~USD";')
+    }
+    if (url.includes('usVOO.AM')) {
+      return new Response(JSON.stringify({ code: 0, data: { 'usVOO.AM': { qfqday: [['2026-12-03', '673.89', '679.48'], ['2026-12-04', '674.89', '669.37']] } } }))
+    }
+    if (url.includes('us.INX')) {
+      return new Response(JSON.stringify({ code: 0, data: { 'us.INX': { day: [['2026-12-03', '7356.76', '7405.98'], ['2026-12-04', '7351.69', '7297.07']] } } }))
+    }
+    throw new Error('unexpected url ' + url)
+  }
+  const provider = new PublicMarketProvider(fetcher, () => at('20261205000000'))
+  const vooRes = await provider.history(us, '1m', AbortSignal.timeout(5000))
+  assert.equal(vooRes.source, '腾讯财经（备用源）')
+  assert.deepEqual(vooRes.points.map(p => p.price), [679.48, 669.37])
+
+  const inxRes = await provider.history(instrumentFor('us', '.INX'), '1m', AbortSignal.timeout(5000))
+  assert.equal(inxRes.source, '腾讯财经（备用源）')
+  assert.deepEqual(inxRes.points.map(p => p.price), [7405.98, 7297.07])
+  assert.equal(parseTencentUsDaily({ code: 0, data: {} }, 'usVOO.AM').length, 0)
+})
+
+test('FX daily history parses Sina forex K-line and supports HK minute/daily series', async () => {
+  const sinaBody = 'var _data=("2026-12-03,6.66340,6.65610,6.66640,6.65950,|2026-12-04,6.65950,6.65850,6.67380,6.66500");'
+  assert.deepEqual(parseSinaFxDaily(sinaBody).map(p => p.price), [6.6595, 6.665])
+
+  const provider = new PublicMarketProvider(async input => {
+    const url = String(input)
+    if (url.includes('NewForexService.getDayKLine')) return new Response(sinaBody)
+    if (url.includes('hkMinute')) return new Response(JSON.stringify({ code: 0, data: { hk00700: { data: { date: '20261204', data: ['0930 339.000', '0931 341.200'] } } } }))
+    return new Response(JSON.stringify({ code: 0, data: { hk00700: { day: [['2026-12-04', '339.000', '334.400']] } } }))
+  }, () => at('20261204163000'))
+
+  const fxHist = await provider.history(instrumentFor('fx', 'USDCNH'), '1m', AbortSignal.timeout(5000))
+  assert.equal(fxHist.source, '新浪财经外汇')
+  assert.deepEqual(fxHist.points.map(p => p.price), [6.6595, 6.665])
+
+  const hk = instrumentFor('hk', '00700')
+  assert.deepEqual((await provider.series(hk, AbortSignal.timeout(5000))).map(p => p.price), [339, 341.2])
+  assert.deepEqual((await provider.history(hk, '1m', AbortSignal.timeout(5000))).points.map(p => p.price), [334.4])
 })
