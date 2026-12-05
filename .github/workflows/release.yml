@@ -23,15 +23,15 @@ jobs:
       contents: write
     steps:
       - name: Checkout tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: pnpm
@@ -61,7 +61,7 @@ jobs:
           (cd release-assets && sha256sum dsh-market-radar-*.tgz > SHA256SUMS.txt)
 
       - name: Upload release assets artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-tarball
           path: release-assets/*
@@ -74,7 +74,11 @@ jobs:
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" release-assets/*.tgz release-assets/SHA256SUMS.txt --clobber
           else
-            gh release create "$TAG_NAME" release-assets/*.tgz release-assets/SHA256SUMS.txt --title "行情雷达 $PKG_VERSION" --generate-notes
+            PRERELEASE_FLAG=()
+            if [[ "$PKG_VERSION" == *-* ]]; then
+              PRERELEASE_FLAG=(--prerelease)
+            fi
+            gh release create "$TAG_NAME" release-assets/*.tgz release-assets/SHA256SUMS.txt --title "行情雷达 $PKG_VERSION" --generate-notes "${PRERELEASE_FLAG[@]}"
           fi
 
   publish-npm:
@@ -86,13 +90,13 @@ jobs:
       id-token: write
     steps:
       - name: Download release tarball
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-tarball
           path: release-assets
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
 
@@ -106,4 +110,10 @@ jobs:
             echo "Expected exactly one tarball in ./release-assets, found $#"
             exit 1
           fi
-          npm publish "$1" --provenance --access public
+          BASE=$(basename "$1" .tgz)
+          VERSION="${BASE#dsh-market-radar-}"
+          NPM_TAG="latest"
+          if [[ "$VERSION" == *-* ]]; then
+            NPM_TAG="next"
+          fi
+          npm publish "$1" --tag "$NPM_TAG" --provenance --access public
