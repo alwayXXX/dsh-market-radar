@@ -12,8 +12,9 @@ import { parseFedAnnouncements, parseNbsReleases } from '../src/market-events.ts
 import { computePortfolioSummary, quoteStatusText } from '../src/snapshot.ts'
 
 test('0.3.0 end-to-end offline replay gate across all 5 markets, v1->v2 migration, holidays, failover, portfolio & briefing 2.0', async t => {
-  const dir = await mkdtemp(join(process.cwd(), '.fixture', 'replay-'))
-  await mkdir(dir, { recursive: true })
+  const parent = join(process.cwd(), '.fixture')
+  await mkdir(parent, { recursive: true })
+  const dir = await mkdtemp(join(parent, 'replay-'))
   const cfgPath = join(dir, 'config.json')
   const xau = instrumentFor('gold', 'XAU')
   const au = instrumentFor('gold', 'AU9999')
