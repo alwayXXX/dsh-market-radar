@@ -1,14 +1,21 @@
-import { mkdir, readFile, rename, writeFile, copyFile, unlink } from 'node:fs/promises'
+import { mkdir, readFile, rename, writeFile, copyFile, unlink, constants } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { defaultConfig, validateConfig } from './config.ts'
+import { defaultConfig, migrateConfig } from './config.ts'
 import type { RadarConfig } from './types.ts'
 export interface ConfigStore { load(): Promise<{ config: RadarConfig; error?: string }>; save(config: RadarConfig): Promise<void> }
 export class FileConfigStore implements ConfigStore {
   constructor(readonly path: string) {}
   async load(): Promise<{ config: RadarConfig; error?: string }> {
-    try { return { config: validateConfig(JSON.parse(await readFile(this.path, 'utf8'))) } }
+    try {
+      const { config, migratedFrom } = migrateConfig(JSON.parse(await readFile(this.path, 'utf8')))
+      if (migratedFrom === 1) {
+        await copyFile(this.path, `${this.path}.v1-backup`, constants.COPYFILE_EXCL).catch(() => {})
+        await this.save(config).catch(() => {})
+      }
+      return { config }
+    }
     catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { config: defaultConfig() }
       // Keep a damaged file for diagnosis instead of silently replacing user settings.

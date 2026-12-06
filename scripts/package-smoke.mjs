@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFile, writeFile, mkdir, mkdtemp, realpath, readdir } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, mkdtemp, realpath, readdir, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -22,6 +22,8 @@ await mkdir(packDir, { recursive: true })
 run(['pack', '--pack-destination', packDir])
 const projectManifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
 const tarball = join(packDir, `${projectManifest.name}-${projectManifest.version}.tgz`)
+const { size: tarballSize } = await stat(tarball)
+assert.ok(tarballSize < 76_800, `Tarball ${tarballSize} bytes exceeds 75 KB guardrail`)
 await writeFile(join(work, 'package.json'), JSON.stringify({ name: 'market-radar-package-check', version: '0.0.0', private: true }))
 // Prevent the throwaway install from becoming an importer in the project lockfile.
 await writeFile(join(work, 'pnpm-workspace.yaml'), 'packages:\n  - .\n')
@@ -56,7 +58,7 @@ await serviceContext.fiber.dispose()
 let client
 const styles = new Set(), slots = new Set(), slotComponents = new Map(), listeners = new Set(), commands = new Map(), effects = []
 const xau = { id: 'gold:XAU', market: 'gold', symbol: 'XAU', name: '国际现货金', currency: 'USD', unit: '盎司' }
-let remoteSnapshot = { config: { version: 1, revision: 0, hidden: false, instruments: [xau], alerts: [], pinned: [xau.id], colorMode: 'red-up' }, quotes: { [xau.id]: { instrument: xau, price: 100, previousClose: 99, change: 1, changePercent: 1, source: '测试来源', asOf: '2026-11-16T04:42:00Z', receivedAt: '2026-11-16T04:42:30Z', status: 'live' } }, alerts: [{ id: 'event-1', ruleId: 'r', instrumentId: xau.id, text: '测试提醒', at: '2026-11-16T04:42:30Z' }], updatedAt: '' }
+let remoteSnapshot = { config: { version: 2, revision: 0, hidden: false, instruments: [xau], groups: [], alerts: [], pinned: [xau.id], colorMode: 'red-up' }, quotes: { [xau.id]: { instrument: xau, price: 100, previousClose: 99, change: 1, changePercent: 1, source: '测试来源', asOf: '2026-11-16T04:42:00Z', receivedAt: '2026-11-16T04:42:30Z', status: 'live' } }, alerts: [{ id: 'event-1', ruleId: 'r', instrumentId: xau.id, text: '测试提醒', at: '2026-11-16T04:42:30Z' }], updatedAt: '' }
 const document = { head: { append(style) { styles.add(style) } }, createElement() { return { dataset: {}, remove() { styles.delete(this) } } }, addEventListener(name) { listeners.add(name) }, removeEventListener(name) { listeners.delete(name) } }
 const clientBundle = await readFile(join(dirname(manifestFile), 'lib/client.js'), 'utf8')
 assert.doesNotMatch(clientBundle, /Ctrl\s*\+\s*Alt\s*\+\s*M/i, 'client must not display the removed shortcut')

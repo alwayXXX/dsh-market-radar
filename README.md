@@ -26,8 +26,8 @@
 
 ## 使用指南
 
-1. **管理自选**
-   点击底部行情条（或右上角回退入口）打开看板，点 `+` 添加标的，点图钉固定到底栏，通过行尾 `···` 菜单调整顺序、进入提醒或移出自选（点击看板其他区域会自动收起行菜单）。
+1. **管理自选与自定义分组**
+   点击底部行情条（或右上角回退入口）打开看板，点 `+` 添加标的，点图钉固定到底栏；在工具栏点「分组」可创建、切换或删除自定义分组（通过行末 `···` 菜单可调整顺序、归入分组、设置提醒或移出）。在「设置」中可按需开启「底栏低频自动轮播」（悬停暂停，防窥模式同样生效）。
    - **黄金**：`XAU`（美元/盎司）、`AU9999`（人民币/克）。
    - **A 股**：支持输入 6 位代码检索交易所候选，也可直接输入带前缀代码（如 `sh600519`、`sz000001`、`sh000001`）。
    - **港股**：支持 5 位数字代码（如 `00700` 或 `700`）以及恒生指数 `HSI`、恒生科技 `HSTECH`、国企指数 `HSCEI`。
@@ -52,8 +52,8 @@
 5. **高阶提醒、桌面通知与快捷键**
    支持「价格高于/低于」「当日涨幅/跌幅/涨跌幅绝对值达到」，以及针对 `XAU`/`AU9999` 的「**沪金内外盘价差（±元/克）**」提醒，均可勾选「**一次性提醒**」（触发一次即自动停用并落盘保存，不再重复打扰）。在「提醒」或「设置」开启「系统桌面通知提醒」且系统授权后，新触发的提醒会同步弹出桌面通知。DSH 获得焦点时按 **Ctrl+Shift+F9**（Windows）或 **Command+Shift+F9**（macOS）可一键隐藏界面并强制静音全部提醒。
 
-6. **对话查询工具与快照**
-   如果当前对话启用了插件工具，DSH 中的 AI 可直接调用只读工具 `market_radar_query` 获取你的自选报价、单标的行情摘要及已配置的市场事件（受「隐藏持仓金额与盈亏」保护）；也可以继续在面板点「准备行情快照」人工预览后放入草稿。
+6. **AI 投研工作台与对话工具（`market_radar_query` 2.0）**
+   如果当前对话启用了插件工具，DSH 中的 AI 可调用只读工具 `market_radar_query` 查询自选报价（`watchlist`）、单标的行情与走势（`quote`）、官方事件与中美指标（`events`），或通过 `briefing` 一键聚合「盘前晨报 / 盘后复盘」上下文（含多标的区间强弱、多币种持仓汇总、宏观事件与数据源诊断，严格受「隐藏持仓金额与盈亏」脱敏保护）；看板内也可点「准备重点自选快照」「盘前晨报」或「盘后复盘」预览后放入对话草稿。老版本（`v1`）本地配置会在 `0.3.0` 启动时无损自动升级为 `v2` 并保留 `.v1-backup` 备份。
 
 ## 数据来源与机制
 
@@ -86,7 +86,7 @@ DSH Market Radar brings gold, China A-share, Hong Kong stock, US stock, and RMB 
 - **Multi-market watchlist & Macro anchors**: Track gold (`XAU`, `AU9999`), China A-shares (`sh`/`sz`/`bj`), HK stocks and indices (`00700`, `HSI`, `HSTECH`, `HSCEI`), US equities/ETFs/indices (`AAPL`, `VOO`, `BRK.B`, `.INX`, `.DJI`, `.IXIC`, `.NDX`), RMB FX (`USDCNH`, `USDCNY`), and global macro anchors (`DXY` US Dollar Index, `US10Y` 10Y US Treasury Yield). Gold details show live domestic/international spread (`Au99.99` vs `XAU` converted via `USD/CNH`).
 - **Resilient charts, benchmark overlay & sparklines**: View 1D–Max charts, overlay a `0%`-indexed benchmark curve (`Δ%` excess return across shared timeframes), toggle zero-request watchlist sparklines, inspect official exchange holiday/half-day statuses and auto-failover source diagnostics in Settings, and fall back seamlessly across Tencent/Sina/Yahoo sources.
 - **Holdings, portfolio FX summary & alerts**: Enter cost basis and shares per instrument, view multi-currency **Portfolio Overview** converted via live `USD/CNH` and `HKD/CNY` (`CNY`/`USD`), toggle **Hide holdings** or **Minimal bottom bar**, and configure one-shot or gold domestic/international spread (`±CNY/g`) threshold alerts alongside desktop notifications (`Ctrl/Cmd+Shift+F9` hides and mutes).
-- **DSH AI integration**: Exposes a read-only `market_radar_query` agent tool (respecting `hideHoldings`) in addition to manual editable chat draft snapshots and on-demand NBS/Fed/BLS event and macro previews.
+- **DSH AI Research Workbench**: Exposes a read-only `market_radar_query` agent tool supporting `watchlist`, `quote`, `events`, and comprehensive `briefing` mode (with interval performance comparison, portfolio weighting strictly redacted under `hideHoldings`, CN/US macro indicators, and source health diagnostics), plus custom watchlist groups, optional bottom-bar low-frequency carousel, and lossless `v1 → v2` config migration with `.v1-backup`.
 
 ### Install, Data & Disclaimer
 - Requires DSH `>=0.2.1-rc.1 <0.3.0-0` and Node.js `>=24.9.0`. Install from the DSH Plugins page, [GitHub Releases](https://github.com/alwayXXX/dsh-market-radar/releases), or CLI.

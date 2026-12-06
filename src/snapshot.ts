@@ -1,4 +1,4 @@
-import type { FxRates, GoldSpread, Instrument, Market, PortfolioCurrency, PortfolioSummary, Quote } from './types.ts'
+import type { FxRates, GoldSpread, Instrument, Market, PortfolioCurrency, PortfolioSummary, Quote, SourceDiagnostic } from './types.ts'
 export const TROY_OUNCE_GRAMS = 31.1034768
 const MARKET_TEXT: Record<Market, string> = { gold: '黄金', cn: 'A股', hk: '港股', us: '美股', fx: '汇率' }
 export const STATUS_LABEL = { live: '最新报价', closed: '常规休市时段', delayed: '报价已延迟', error: '连接失败', unknown: '状态未知' }
@@ -105,6 +105,20 @@ export function snapshotText(quotes: Quote[], options?: { goldSpread?: GoldSprea
     ? `\n- 黄金内外盘价差：伦敦金按 USD/CNH ${options.goldSpread.usdCnh.toFixed(4)} 折算约 ${options.goldSpread.xauCnyPerGram.toFixed(2)} CNY/克，沪金 Au99.99 相对国际金价差 ${options.goldSpread.spreadPerGram >= 0 ? '+' : ''}${options.goldSpread.spreadPerGram.toFixed(2)} 元/克（${formatPercent(options.goldSpread.spreadPercent)}）`
     : ''
   return `【行情快照】\n${rows.join('\n')}${spreadLine}\n\n请基于以上快照说明价格与涨跌表现，并区分已知信息和缺失信息。解释变化原因所需的新闻或宏观信息请另行核实。`
+}
+export function briefingPromptText(mode: 'premarket' | 'postmarket', quotes: Quote[], options?: { goldSpread?: GoldSpread; portfolio?: PortfolioSummary | null; hideHoldings?: boolean; diagnostics?: SourceDiagnostic[] }): string {
+  const title = mode === 'premarket' ? '【盘前晨报上下文】' : '【盘后复盘上下文】'
+  const base = snapshotText(quotes, { goldSpread: options?.goldSpread, hideHoldings: options?.hideHoldings }).replace(/^【行情快照】\n/, `${title}\n`)
+  const extra: string[] = []
+  if (!options?.hideHoldings && options?.portfolio && options.portfolio.count > 0) {
+    const p = options.portfolio
+    extra.push(`- 多币种持仓汇总（${p.baseCurrency}）：总市值 ${formatPrice(p.totalMarketValue)}，累计浮盈 ${p.totalPnl >= 0 ? '+' : ''}${formatPrice(p.totalPnl)}（${formatPercent(p.totalReturnPercent)}），持仓数 ${p.count}${p.skippedCount ? `（缺汇率跳过 ${p.skippedCount}）` : ''}`)
+  }
+  if (options?.diagnostics?.length) {
+    extra.push(`- 数据源状态：${options.diagnostics.map(d => `${MARKET_TEXT[d.market]}=${d.activeSource}${d.consecutiveFailures > 0 ? `(失败${d.consecutiveFailures})` : ''}`).join('，')}`)
+  }
+  if (!extra.length) return base
+  return base.replace('\n\n请基于以上快照', `\n${extra.join('\n')}\n\n请结合${mode === 'premarket' ? '盘前准备' : '盘后复盘'}维度说明`)
 }
 export function formatPrice(price: number | undefined): string { return price === undefined ? '—' : price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 }) }
 export function formatPercent(value: number | null | undefined): string { return value == null ? '—' : `${value >= 0 ? '+' : ''}${value.toFixed(2)}%` }

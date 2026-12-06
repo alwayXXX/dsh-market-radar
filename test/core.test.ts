@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { defaultConfig, instrumentFor, validateConfig } from '../src/config.ts'
+import { defaultConfig, instrumentFor, migrateConfig, validateConfig } from '../src/config.ts'
 import { closedReason, sourceTime, quoteStatus, scheduledClosed, usSession } from '../src/market-time.ts'
 import { parseTencent, parseSina, parseSinaFxRate, parseGoldSeries, parseTencentSeries, PublicMarketProvider, sanitizePoints } from '../src/providers.ts'
 import { AlertEngine } from '../src/alerts.ts'
@@ -28,7 +28,7 @@ test('validates round-trip configuration and explicit market identities', () => 
   assert.throws(() => validateConfig({ ...c, instruments: [c.instruments[0], c.instruments[0]] }), /重复/)
   assert.throws(() => validateConfig({ ...c, pinned: ['cn:missing'] }), /已有/)
   assert.throws(() => validateConfig({ ...c, alerts: [{ id: 'bad', instrumentId: c.instruments[0].id, kind: 'above', value: -1, enabled: true, cooldownMinutes: 15 }] }), /提醒规则/)
-  assert.throws(() => validateConfig({ ...c, version: 2 }), /版本/)
+  assert.throws(() => validateConfig({ ...c, version: 3 }), /版本/)
 })
 test('parses multiple adjacent Tencent rows, rejecting malformed or zero prices', () => {
   const body = tencentRow('sh600519', '贵州茅台', '103', '20261116100000') + tencentRow('usAAPL', '苹果', '105', '2026-11-16 10:00:00')
@@ -560,7 +560,7 @@ test('one-shot alerts persist disabled state on trigger and gold spread threshol
   let auPrice = 840 // converted 3650*7.2/31.1034768 = 844.92 => spread ~ -4.92
   const savedConfigs: RadarConfig[] = []
   let cfg: RadarConfig = {
-    version: 1, revision: 0, instruments: [xau, au], pinned: [xau.id, au.id], hidden: false, colorMode: 'red-up',
+    version: 2, revision: 0, instruments: [xau, au], groups: [], pinned: [xau.id, au.id], hidden: false, colorMode: 'red-up',
     alerts: [
       { id: 'once-above', instrumentId: xau.id, kind: 'above', value: 3660, enabled: true, cooldownMinutes: 1, once: true },
       { id: 'spread-low', instrumentId: au.id, kind: 'spread_below', value: -5, enabled: true, cooldownMinutes: 1 },
@@ -628,4 +628,26 @@ test('exchange holiday and half-day calendars label closed reasons accurately an
 
   // Unlisted year 2030 falls back smoothly to weekday schedule
   assert.equal(scheduledClosed(cn, Date.parse('2030-06-19T02:00:00Z')), false)
+})
+
+test('v2 config validates custom groups, carousel bounds, defaultCompare, and migrates v1 cleanly', () => {
+  const base = defaultConfig()
+  base.groups = [{ id: 'g-1', name: '核心资产' }]
+  base.instruments[0] = { ...base.instruments[0], groupId: 'g-1' }
+  base.carousel = true
+  base.carouselIntervalSeconds = 30
+  base.defaultCompare = { [base.instruments[0].id]: 'fx:DXY' }
+  const round = validateConfig(JSON.parse(JSON.stringify(base)))
+  assert.equal(round.version, 2)
+  assert.equal(round.groups[0].name, '核心资产')
+  assert.equal(round.carouselIntervalSeconds, 30)
+  assert.equal(round.defaultCompare?.[base.instruments[0].id], 'fx:DXY')
+
+  assert.throws(() => validateConfig({ ...base, carouselIntervalSeconds: 2 }), /轮播间隔/)
+  assert.throws(() => validateConfig({ ...base, instruments: [{ ...base.instruments[0], groupId: 'missing' }] }), /所属分组不存在/)
+
+  const migrated = migrateConfig({ version: 1, revision: 2, instruments: [instrumentFor('gold', 'XAU')], pinned: ['gold:XAU'], alerts: [], hidden: false, colorMode: 'red-up' })
+  assert.equal(migrated.migratedFrom, 1)
+  assert.equal(migrated.config.version, 2)
+  assert.deepEqual(migrated.config.groups, [])
 })

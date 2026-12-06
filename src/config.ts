@@ -1,4 +1,4 @@
-import type { Instrument, Market, RadarConfig, AlertRule } from './types.ts'
+import type { Instrument, Market, RadarConfig, AlertRule, WatchlistGroup } from './types.ts'
 
 export const GOLD: Instrument[] = [
   { id: 'gold:XAU', market: 'gold', symbol: 'XAU', name: '国际现货金', currency: 'USD', unit: '盎司' },
@@ -54,7 +54,7 @@ export function defaultConfig(): RadarConfig {
   const cn = { ...instrumentFor('cn', 'sh000001'), name: '上证指数', unit: '点' as const }
   const us = { ...instrumentFor('us', 'VOO'), name: '标普500 ETF', unit: '份' as const }
   const instruments = [...GOLD.map(i => ({ ...i })), cn, us]
-  return { version: 1, revision: 0, instruments, pinned: [GOLD[0].id, cn.id, us.id], alerts: [], hidden: false, colorMode: 'red-up' }
+  return { version: 2, revision: 0, instruments, groups: [], pinned: [GOLD[0].id, cn.id, us.id], alerts: [], hidden: false, colorMode: 'red-up' }
 }
 export const BENCHMARK_INSTRUMENTS: Instrument[] = [
   { ...instrumentFor('cn', 'sh000001'), name: '上证指数', unit: '点' },
@@ -64,8 +64,16 @@ export const BENCHMARK_INSTRUMENTS: Instrument[] = [
   { ...FX[2] },
 ]
 const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
-export function validateConfig(raw: unknown): RadarConfig {
-  if (!record(raw) || raw.version !== 1 || !Array.isArray(raw.instruments) || raw.instruments.length > 100) throw new Error('配置格式无效：需要版本 1，最多 100 个自选')
+export function migrateConfig(raw: unknown): { config: RadarConfig; migratedFrom?: number } {
+  if (!record(raw) || (raw.version !== 1 && raw.version !== 2) || !Array.isArray(raw.instruments) || raw.instruments.length > 100) throw new Error('配置格式无效：需要版本 1 或 2，最多 100 个自选')
+  const rawGroups = raw.version === 2 && raw.groups !== undefined ? raw.groups : []
+  if (!Array.isArray(rawGroups) || rawGroups.length > 20) throw new Error('分组配置格式无效：最多 20 个分组')
+  const groups: WatchlistGroup[] = rawGroups.map(g => {
+    if (!record(g) || typeof g.id !== 'string' || !/^[\w-]{1,40}$/.test(g.id) || typeof g.name !== 'string' || !g.name.trim() || g.name.trim().length > 24) throw new Error('分组名称或标识无效')
+    return { id: g.id, name: g.name.trim() }
+  })
+  const groupIds = new Set(groups.map(g => g.id))
+  if (groupIds.size !== groups.length) throw new Error('分组 ID 重复')
   const instruments: Instrument[] = raw.instruments.map(v => {
     if (!record(v) || typeof v.symbol !== 'string' || typeof v.market !== 'string') throw new Error('自选标的格式无效')
     const base = instrumentFor(v.market as Market, v.symbol)
@@ -73,12 +81,14 @@ export function validateConfig(raw: unknown): RadarConfig {
     if (typeof v.name !== 'string' || !v.name.trim() || v.name.length > 80) throw new Error('标的名称无效')
     if (v.costPrice !== undefined && (typeof v.costPrice !== 'number' || !Number.isFinite(v.costPrice) || v.costPrice <= 0)) throw new Error('持仓成本与数量须为正数')
     if (v.shares !== undefined && (typeof v.shares !== 'number' || !Number.isFinite(v.shares) || v.shares <= 0)) throw new Error('持仓成本与数量须为正数')
+    if (v.groupId !== undefined && (typeof v.groupId !== 'string' || !groupIds.has(v.groupId))) throw new Error('标的所属分组不存在')
     return {
       ...base,
       name: v.name.trim(),
       unit: base.market === 'gold' || base.market === 'fx' ? base.unit : base.unit === '点' || v.unit === '点' ? '点' : v.unit === '份' ? '份' : '股',
       ...(v.costPrice !== undefined ? { costPrice: v.costPrice } : {}),
       ...(v.shares !== undefined ? { shares: v.shares } : {}),
+      ...(typeof v.groupId === 'string' ? { groupId: v.groupId } : {}),
     }
   })
   const ids = new Set(instruments.map(i => i.id))
@@ -97,13 +107,24 @@ export function validateConfig(raw: unknown): RadarConfig {
   if (new Set(alerts.map(a => a.id)).size !== alerts.length) throw new Error('提醒规则 ID 重复')
   if (typeof raw.hidden !== 'boolean' || !['red-up', 'green-up'].includes(raw.colorMode as string)) throw new Error('显示设置无效')
   if (raw.portfolioCurrency !== undefined && raw.portfolioCurrency !== 'CNY' && raw.portfolioCurrency !== 'USD') throw new Error('显示设置无效')
-  for (const key of ['minimalBar', 'hideHoldings', 'desktopNotify', 'showSparklines'] as const) {
+  if (raw.carouselIntervalSeconds !== undefined && (!Number.isInteger(raw.carouselIntervalSeconds) || (raw.carouselIntervalSeconds as number) < 5 || (raw.carouselIntervalSeconds as number) > 120)) throw new Error('轮播间隔须为 5–120 秒')
+  let defaultCompare: Record<string, string> | undefined
+  if (raw.defaultCompare !== undefined) {
+    if (!record(raw.defaultCompare) || Object.keys(raw.defaultCompare).length > 100) throw new Error('对比基准设置无效')
+    defaultCompare = {}
+    for (const [k, v] of Object.entries(raw.defaultCompare)) {
+      if (typeof v !== 'string' || k.length > 80 || v.length > 80) throw new Error('对比基准设置无效')
+      defaultCompare[k] = v
+    }
+  }
+  for (const key of ['minimalBar', 'hideHoldings', 'desktopNotify', 'showSparklines', 'carousel'] as const) {
     if (raw[key] !== undefined && typeof raw[key] !== 'boolean') throw new Error('显示设置无效')
   }
-  return {
-    version: 1,
+  const config: RadarConfig = {
+    version: 2,
     revision: Number.isSafeInteger(raw.revision) && Number(raw.revision) >= 0 ? Number(raw.revision) : 0,
     instruments,
+    groups,
     pinned: raw.pinned as string[],
     alerts,
     hidden: raw.hidden,
@@ -113,7 +134,14 @@ export function validateConfig(raw: unknown): RadarConfig {
     ...(typeof raw.desktopNotify === 'boolean' ? { desktopNotify: raw.desktopNotify } : {}),
     ...(typeof raw.showSparklines === 'boolean' ? { showSparklines: raw.showSparklines } : {}),
     ...(raw.portfolioCurrency === 'CNY' || raw.portfolioCurrency === 'USD' ? { portfolioCurrency: raw.portfolioCurrency } : {}),
+    ...(typeof raw.carousel === 'boolean' ? { carousel: raw.carousel } : {}),
+    ...(typeof raw.carouselIntervalSeconds === 'number' ? { carouselIntervalSeconds: raw.carouselIntervalSeconds } : {}),
+    ...(defaultCompare && Object.keys(defaultCompare).length ? { defaultCompare } : {}),
   }
+  return { config, ...(raw.version === 1 ? { migratedFrom: 1 } : {}) }
+}
+export function validateConfig(raw: unknown): RadarConfig {
+  return migrateConfig(raw).config
 }
 export function exportConfig(config: RadarConfig): string {
   return JSON.stringify({ ...config, revision: 0 }, null, 2)

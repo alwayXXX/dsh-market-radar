@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { RadarEngine } from './engine.ts'
-import { formatPercent, formatPrice, formatQuoteTime, snapshotText } from './snapshot.ts'
+import { computePortfolioSummary, formatPercent, formatPrice, formatQuoteTime, snapshotText } from './snapshot.ts'
 import type { ChartRange, Market, MarketEventsResult, EconomicIndicatorsResult } from './types.ts'
 
 interface HostToolContext extends Context {
@@ -57,7 +57,7 @@ function formatEventsMarkdown(market: Market, eventsResult?: MarketEventsResult,
       return `- ${label}（${ind.period}）：${ind.value === null ? '暂无' : ind.value}，前值 ${ind.previous === null ? '暂无' : ind.previous}（获取于 ${ind.fetchedAt}）`
     })
     if (economicResult.unavailable.length) lines.push(`- 不可用指标：${economicResult.unavailable.join('、')}`)
-    sections.push(`### 美国宏观经济指标（BLS）\n${lines.join('\n')}`)
+    sections.push(`### 中美宏观经济指标（国家统计局 / BLS）\n${lines.join('\n')}`)
   }
   return sections.join('\n\n') || '暂无市场事件与经济数据。'
 }
@@ -102,7 +102,52 @@ export async function executeMarketRadarTool(engine: RadarEngine, args: Record<s
     return { markdown: formatEventsMarkdown(market, eventsResult, economicResult) }
   }
 
-  throw new Error('无效的 action，应为 watchlist、quote 或 events')
+  if (action === 'briefing') {
+    const mode = args.mode === 'premarket' || args.mode === 'postmarket' ? args.mode : 'overview'
+    const groupId = typeof args.groupId === 'string' && args.groupId.trim() ? args.groupId.trim() : undefined
+    const compareRange = typeof args.compareRange === 'string' && VALID_RANGES.has(args.compareRange as ChartRange) ? args.compareRange as ChartRange : undefined
+    const snap = await engine.snapshot()
+    const targetInsts = groupId ? snap.config.instruments.filter(i => i.groupId === groupId) : snap.config.instruments
+    const quotes = targetInsts.flatMap(i => snap.quotes[i.id] ? [snap.quotes[i.id]] : [])
+    const groupName = groupId ? snap.config.groups.find(g => g.id === groupId)?.name ?? groupId : '全部自选'
+    const header = `### ${mode === 'premarket' ? '盘前晨报上下文' : mode === 'postmarket' ? '盘后复盘上下文' : '跨市场投研总览'}（${groupName} · ${new Date().toISOString()}）`
+    const sections: string[] = [header]
+    sections.push(quotes.length ? snapshotText(quotes, { goldSpread: snap.goldSpread, hideHoldings: snap.config.hideHoldings }) : '当前范围暂无有效报价。')
+    if (compareRange && targetInsts.length) {
+      const subset = targetInsts.slice(0, 6)
+      const perfSettled = await Promise.allSettled(subset.map(i => engine.series(i.id, compareRange)))
+      const perfLines: string[] = []
+      for (let idx = 0; idx < subset.length; idx++) {
+        const res = perfSettled[idx]
+        if (res.status !== 'fulfilled' || !res.value.points.length) continue
+        const pts = res.value.points
+        const span = (pts[pts.length - 1].price - pts[0].price) / pts[0].price * 100
+        perfLines.push(`- ${subset[idx].name}（${subset[idx].symbol}）：${compareRange} 区间涨跌 ${formatPercent(span)}（${pts.length} 点，${res.value.source}）`)
+      }
+      if (perfLines.length) sections.push(`### 区间强弱对比（${compareRange}）\n${perfLines.join('\n')}`)
+    }
+    if (!snap.config.hideHoldings) {
+      const portfolio = computePortfolioSummary(targetInsts, snap.quotes, snap.config.portfolioCurrency ?? 'CNY', snap.fxRates)
+      if (portfolio && portfolio.count > 0) {
+        const weights = portfolio.marketWeights.map(w => `${w.market}=${w.weightPercent.toFixed(1)}%`).join('，')
+        sections.push(`### 多币种持仓汇总（${portfolio.baseCurrency}）\n- 估算总市值：${formatPrice(portfolio.totalMarketValue)} ${portfolio.baseCurrency}；累计浮盈：${portfolio.totalPnl >= 0 ? '+' : ''}${formatPrice(portfolio.totalPnl)} ${portfolio.baseCurrency}（${formatPercent(portfolio.totalReturnPercent)}）；市场权重：${weights || '—'}`)
+      }
+    }
+    const [usEventsRes, cnEventsRes, econRes] = await Promise.allSettled([engine.marketEvents('us'), engine.marketEvents('cn'), engine.economicIndicators()])
+    const econ = econRes.status === 'fulfilled' ? econRes.value : undefined
+    const usEv = usEventsRes.status === 'fulfilled' ? usEventsRes.value : undefined
+    const cnEv = cnEventsRes.status === 'fulfilled' ? cnEventsRes.value : undefined
+    if (econ) sections.push(formatEventsMarkdown('us', undefined, econ))
+    if (cnEv?.events.length) sections.push(formatEventsMarkdown('cn', { events: cnEv.events.slice(0, 3), unavailable: cnEv.unavailable }))
+    if (usEv?.events.length) sections.push(formatEventsMarkdown('us', { events: usEv.events.slice(0, 3), unavailable: usEv.unavailable }))
+    if (snap.diagnostics?.length) {
+      sections.push(`### 数据源健康状态\n${snap.diagnostics.map(d => `- ${d.market}: ${d.activeSource}（连续失败 ${d.consecutiveFailures}，切源 ${d.fallbackCount} 次${d.lastError ? `，最后错误：${d.lastError}` : ''}）`).join('\n')}`)
+    }
+    sections.push('> 以上数字均由行情雷达确定性计算并附来源时间，仅供投研参考，不构成投资建议或收益预测。')
+    return { markdown: sections.join('\n\n') }
+  }
+
+  throw new Error('无效的 action，应为 watchlist、quote、events 或 briefing')
 }
 
 export function registerMarketRadarTool(ctx: Context, engine: RadarEngine): void {
@@ -111,15 +156,18 @@ export function registerMarketRadarTool(ctx: Context, engine: RadarEngine): void
     if (!host.tools || typeof host.tools.register !== 'function') return
     host.effect(() => host.tools!.register({
       name: 'market_radar_query',
-      description: 'Read live or cached watchlist quotes, gold domestic/international spread (Au99.99 vs XAU), single symbol quotes and chart summaries (gold/cn/hk/us/fx), and official NBS/Fed/BLS market events and macro indicators from Market Radar without modifying user settings.',
+      description: 'Read live or cached watchlist quotes, gold domestic/international spread (Au99.99 vs XAU), single symbol quotes and chart summaries (gold/cn/hk/us/fx), official NBS/Fed/BLS events and CN-US macro indicators, or assemble a full pre-market/post-market research briefing without modifying user settings.',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
-          action: { type: 'string', enum: ['watchlist', 'quote', 'events'], description: 'Query type: watchlist summary, single symbol quote/chart, or official market events & macro indicators.' },
+          action: { type: 'string', enum: ['watchlist', 'quote', 'events', 'briefing'], description: 'Query type: watchlist summary, single symbol quote/chart, official events & macro indicators, or full cross-market research briefing.' },
           market: { type: 'string', enum: ['gold', 'cn', 'hk', 'us', 'fx'], description: 'Market identifier (required for quote; defaults to us for events).' },
-          symbol: { type: 'string', maxLength: 40, description: 'Instrument symbol when action=quote (e.g. XAU, AU9999, sh600519, 00700, hkHSI, AAPL, .INX, USDCNH).' },
+          symbol: { type: 'string', maxLength: 40, description: 'Instrument symbol when action=quote (e.g. XAU, AU9999, sh600519, 00700, hkHSI, AAPL, .INX, USDCNH, DXY, US10Y).' },
           range: { type: 'string', enum: ['1d', '5d', '1m', '6m', 'ytd', '1y', '5y', 'max'], description: 'Optional chart range summary when action=quote.' },
+          mode: { type: 'string', enum: ['premarket', 'postmarket', 'overview'], description: 'Briefing perspective when action=briefing.' },
+          groupId: { type: 'string', maxLength: 40, description: 'Optional custom watchlist group ID filter when action=briefing.' },
+          compareRange: { type: 'string', enum: ['1d', '5d', '1m', '6m', 'ytd', '1y', '5y', 'max'], description: 'Optional chart range to compare return performance across up to 6 watchlist items when action=briefing.' },
         },
         required: ['action'],
       },

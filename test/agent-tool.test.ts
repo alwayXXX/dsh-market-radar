@@ -79,6 +79,24 @@ test('market_radar_query agent tool registers cleanly, serves watchlist/quote/ev
   assert.match(eventsRes.markdown, /中国制造业 PMI/)
   assert.match(eventsRes.markdown, /中国 CPI 同比/)
 
+  const nextBack = (await engine.snapshot()).config
+  nextBack.hideHoldings = false
+  nextBack.groups = [{ id: 'g-core', name: '核心持仓' }]
+  nextBack.instruments[0] = { ...nextBack.instruments[0], groupId: 'g-core' }
+  await engine.save(nextBack)
+  await engine.refresh(true)
+  const briefFull = await tool.execute({ action: 'briefing', mode: 'premarket', groupId: 'g-core', compareRange: '1m' })
+  assert.match(briefFull.markdown, /盘前晨报上下文（核心持仓/)
+  assert.match(briefFull.markdown, /区间强弱对比（1m）/)
+  assert.match(briefFull.markdown, /多币种持仓汇总/)
+
+  const hideAgain = (await engine.snapshot()).config
+  hideAgain.hideHoldings = true
+  await engine.save(hideAgain)
+  const briefHidden = await tool.execute({ action: 'briefing', mode: 'postmarket' })
+  assert.match(briefHidden.markdown, /盘后复盘上下文（全部自选/)
+  assert.doesNotMatch(briefHidden.markdown, /多币种持仓汇总|持仓参考|3500/)
+
   await assert.rejects(() => tool.execute({ action: 'bad' as never }), /无效的 action/)
   await ctx.fiber.dispose()
   assert.equal(registered.has('market_radar_query'), false)

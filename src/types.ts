@@ -4,6 +4,7 @@ export type MarketSession = 'regular' | 'pre' | 'after' | 'closed'
 export type ClosedReason = 'holiday' | 'half-day' | 'regular'
 export type ChartRange = '1d' | '5d' | '1m' | '6m' | 'ytd' | '1y' | '5y' | 'max'
 export type SeriesGranularity = 'minute' | 'five-minute' | 'daily' | 'sampled'
+export interface WatchlistGroup { id: string; name: string }
 export interface Instrument {
   id: string
   market: Market
@@ -13,6 +14,7 @@ export interface Instrument {
   unit: '克' | '盎司' | '股' | '份' | '点' | '美元' | '%'
   costPrice?: number
   shares?: number
+  groupId?: string
 }
 export interface Quote {
   instrument: Instrument
@@ -120,9 +122,10 @@ export interface PortfolioSummary {
 }
 export interface AlertEvent { id: string; ruleId: string; instrumentId: string; text: string; at: string; read?: boolean }
 export interface RadarConfig {
-  version: 1
+  version: 2
   revision: number
   instruments: Instrument[]
+  groups: WatchlistGroup[]
   pinned: string[]
   alerts: AlertRule[]
   hidden: boolean
@@ -132,6 +135,9 @@ export interface RadarConfig {
   desktopNotify?: boolean
   showSparklines?: boolean
   portfolioCurrency?: PortfolioCurrency
+  carousel?: boolean
+  carouselIntervalSeconds?: number
+  defaultCompare?: Record<string, string>
 }
 export interface SourceDiagnostic {
   market: Market

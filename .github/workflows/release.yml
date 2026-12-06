@@ -58,6 +58,12 @@ jobs:
         run: |
           mkdir -p release-assets
           pnpm pack --pack-destination release-assets
+          SIZE=$(wc -c < release-assets/dsh-market-radar-*.tgz)
+          echo "Tarball size: ${SIZE} bytes"
+          if [ "$SIZE" -ge 76800 ]; then
+            echo "Tarball ${SIZE} bytes exceeds 75 KB guardrail"
+            exit 1
+          fi
           (cd release-assets && sha256sum dsh-market-radar-*.tgz > SHA256SUMS.txt)
 
       - name: Upload release assets artifact
