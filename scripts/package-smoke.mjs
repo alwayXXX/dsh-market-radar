@@ -41,11 +41,38 @@ const host = await import(pathToFileURL(req.resolve('dsh-market-radar')).href)
 assert.equal(typeof host.apply, 'function')
 const rootRequire = createRequire(join(root, 'package.json'))
 const { Context } = await import(pathToFileURL(rootRequire.resolve('@deepseek-ai/cordis')).href)
+const { remoteMethods } = await import(pathToFileURL(rootRequire.resolve('@deepseek-ai/dsh-typert-protocol')).href)
 const context = new Context()
 host.apply(context, { dataDir: join(work, 'data') })
 await context.fiber.dispose()
 const serviceContext = new Context()
-const service = new host.MarketRadarService(serviceContext, { async series(instrumentId, range) { return { instrumentId, range } }, async candidates(symbol) { return [symbol] }, async acknowledgeAlerts(ids) { return ids }, async marketEvents(market) { return { events: [], unavailable: [market === 'cn' ? 'nbs' : 'bls'] } }, async marketEventPreview(market, url) { return { summary: market, outlook: url } }, async economicIndicators() { return { indicators: [], unavailable: ['cpi'] } }, async economicIndicatorPreview(id, fetchedAt) { return { id, fetchedAt } } })
+const service = new host.MarketRadarService(serviceContext, { async snapshot() { return {} }, async save(config) { return { config } }, async resolve(market, symbol) { return { market, symbol } }, async series(instrumentId, range) { return { instrumentId, range } }, async candidates(symbol) { return [symbol] }, async acknowledgeAlerts(ids) { return ids }, async marketEvents(market) { return { events: [], unavailable: [market === 'cn' ? 'nbs' : 'bls'] } }, async marketEventPreview(market, url) { return { summary: market, outlook: url } }, async economicIndicators() { return { indicators: [], unavailable: ['cpi'] } }, async economicIndicatorPreview(id, fetchedAt) { return { id, fetchedAt } }, async refresh() { return {} }, async visibility() {} })
+function parseMethodParams(fn) {
+  const match = /^[^(]*\(([^)]*)\)/.exec(Function.prototype.toString.call(fn))
+  assert.ok(match, 'Unable to reflect compiled @Remote method parameters')
+  const raw = match[1].trim()
+  return raw ? raw.split(',').map(part => part.split('=')[0].trim()).filter(Boolean) : []
+}
+const expectedDescriptors = {
+  snapshot: [],
+  save: ['config'],
+  resolve: ['market', 'symbol'],
+  candidates: ['symbol'],
+  acknowledgeAlerts: ['ids'],
+  series: ['instrumentId', 'range'],
+  marketEvents: ['market'],
+  marketEventPreview: ['market', 'url'],
+  economicIndicators: [],
+  economicIndicatorPreview: ['id', 'fetchedAt'],
+  refresh: [],
+  visibility: ['clientId', 'open'],
+}
+const descriptorMap = new Map()
+for (const marker of remoteMethods(service)) {
+  const endpoint = marker.exportName ?? marker.method
+  descriptorMap.set(endpoint, parseMethodParams(service[marker.method]))
+}
+assert.deepEqual(Object.fromEntries(descriptorMap), expectedDescriptors, 'Compiled MarketRadarService @Remote parameter names must not be mangled')
 assert.deepEqual(await service.series('gold:XAU', 'max'), { instrumentId: 'gold:XAU', range: 'max' })
 assert.deepEqual(await service.candidates('000001'), ['000001'])
 assert.deepEqual(await service.acknowledgeAlerts(['event-1']), ['event-1'])
@@ -68,7 +95,23 @@ vm.runInNewContext(clientBundle, {
   document, crypto: webcrypto, AbortController, setTimeout, clearTimeout, structuredClone,
 })
 let observedSeriesCall
-const adapter = client.createRpcApi({ connection: { rpc: { async call(channel, endpoint, payload) { observedSeriesCall = { channel, endpoint, payload }; return { ok: true, value: { range: payload.args.range } } } } } }, new AbortController().signal)
+const adapter = client.createRpcApi({ connection: { rpc: { async call(channel, endpoint, payload) {
+  assert.equal(channel, '/api')
+  assert.ok(endpoint.startsWith('marketRadar/'), `Unexpected endpoint ${endpoint}`)
+  const methodName = endpoint.slice('marketRadar/'.length)
+  const expectedArgs = descriptorMap.get(methodName)
+  assert.ok(expectedArgs !== undefined, `Unknown endpoint ${endpoint} in MarketRadarService descriptor`)
+  const actualKeys = Object.keys(payload?.args ?? {})
+  for (const key of actualKeys) assert.ok(expectedArgs.includes(key), `typert gateway: ${endpoint}: args fields do not match descriptor: unexpected "${key}"`)
+  for (const expectedKey of expectedArgs) assert.ok(actualKeys.includes(expectedKey), `typert gateway: ${endpoint}: missing arg "${expectedKey}"`)
+  observedSeriesCall = { channel, endpoint, payload }
+  return { ok: true, value: methodName === 'series' ? { range: payload.args.range } : {} }
+} } } }, new AbortController().signal)
+await adapter.snapshot()
+await adapter.save({ version: 2, revision: 0, instruments: [xau], groups: [], pinned: [xau.id], alerts: [], hidden: false, colorMode: 'red-up' })
+await adapter.resolve('gold', 'XAU')
+await adapter.refresh()
+await adapter.visibility('client-1', true)
 assert.equal((await adapter.series('gold:XAU', 'ytd')).range, 'ytd')
 assert.equal(observedSeriesCall.endpoint, 'marketRadar/series')
 assert.equal(observedSeriesCall.payload.args.instrumentId, 'gold:XAU')

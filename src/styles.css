@@ -180,6 +180,8 @@ body[data-ds-dark-theme] .mr-tag-fx, [data-theme="dark"] .mr-tag-fx { color:#7ec
 .mr-bar-page { font-size:10px; color:var(--mr-muted); flex-shrink:0; }
 .mr-group-bar { padding:0 18px 10px; }
 .mr-group-mgr { margin-top:8px; padding:8px; border:1px solid var(--mr-line); border-radius:6px; background:var(--mr-soft); display:flex; flex-direction:column; gap:6px; }
+.mr-group-mgr form { display:flex; align-items:center; gap:6px; flex:1; }
+.mr-group-mgr form button { flex-shrink:0; }
 .mr-group-mgr-item { display:flex; justify-content:space-between; align-items:center; font-size:11px; }
 .mr-briefing-row { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px; }
 .mr-compare-select { font-size:10px!important; padding:5px 8px!important; color:var(--mr-muted)!important; }

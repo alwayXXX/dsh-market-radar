@@ -27,9 +27,10 @@ export function normalizeComparison(
     const benchByDay = new Map<string, number>()
     for (const bp of benchmark) benchByDay.set(bf.format(bp.time), bp.price)
     const benchDays = [...benchByDay.entries()].map(([day, price]) => ({ dayMs: Date.parse(`${day}T00:00:00Z`), price })).sort((a, b) => a.dayMs - b.dayMs)
+    const primaryByDay = new Map<string, PricePoint>()
+    for (const pp of primary) primaryByDay.set(pf.format(pp.time), pp)
     let bi = 0
-    for (const pp of primary) {
-      const pDay = pf.format(pp.time)
+    for (const [pDay, pp] of primaryByDay) {
       const exact = benchByDay.get(pDay)
       let bPrice = exact
       if (bPrice === undefined) {
@@ -85,7 +86,7 @@ export function PriceChart({ series, instrument, comparison }: { series: PriceSe
       primaryZone: zone,
       benchmarkZone: displayZone(comparison.instrument),
       range: series.range,
-      daily: series.granularity === 'daily' && comparison.series.granularity === 'daily',
+      daily: series.granularity === 'daily' || comparison.series.granularity === 'daily',
     })
   }, [comparison, primaryPoints, zone, series.range, series.granularity])
   const cmpPoints = cmp?.points ?? null
@@ -122,7 +123,7 @@ export function PriceChart({ series, instrument, comparison }: { series: PriceSe
   const index = Math.min(hover ?? activeCount - 1, activeCount - 1)
   const timesSource = cmpPoints ?? primaryPoints
   const pointTime = timesSource[index].time
-  const readingTime = (stamp: number) => new Intl.DateTimeFormat('zh-CN', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', ...(series.granularity === 'daily' ? {} : { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' as const }) }).format(stamp)
+  const readingTime = (stamp: number) => new Intl.DateTimeFormat('zh-CN', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', ...(series.granularity === 'daily' || (Boolean(cmpPoints) && comparison?.series.granularity === 'daily') ? {} : { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' as const }) }).format(stamp)
   const axisTime = (stamp: number) => new Intl.DateTimeFormat('zh-CN', { timeZone: zone, ...(series.range === '1d' ? { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' as const } : { ...(['1y', '5y', 'max'].includes(series.range) ? { year: 'numeric' as const } : {}), month: '2-digit', day: '2-digit' }) }).format(stamp)
   const begin = timesSource[0].time, end = timesSource.at(-1)!.time
   const ticks = begin === end ? [begin] : [0, 0.25, 0.5, 0.75, 1].map(fraction => begin + (end - begin) * fraction)

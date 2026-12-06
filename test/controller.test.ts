@@ -230,3 +230,31 @@ test('desktop notifications seed initial alerts and fire only for new unread ale
   await controller.poll()
   assert.deepEqual(sent, ['突破 3700'], 'hidden mode keeps desktop notifications muted')
 })
+
+test('refresh settling before an overlapping save keeps busy true until save completes', async t => {
+  const { api, read } = apiFixture()
+  let releaseRefresh!: (v: RadarSnapshot) => void
+  let releaseSave!: (v: RadarSnapshot) => void
+  const origSave = api.save
+  api.refresh = () => new Promise(resolve => { releaseRefresh = resolve })
+  api.save = async config => {
+    const updated = await origSave(config)
+    return new Promise(resolve => { releaseSave = () => resolve(updated) })
+  }
+  const controller = new RadarController(api)
+  t.after(() => controller.dispose())
+  await controller.poll()
+
+  const pendingRefresh = controller.refresh()
+  const pendingSave = controller.save(c => { c.minimalBar = true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(controller.getSnapshot().busy, true)
+
+  releaseRefresh(read())
+  await pendingRefresh
+  assert.equal(controller.getSnapshot().busy, true, 'busy remains true while save is still pending')
+
+  releaseSave(read())
+  await pendingSave
+  assert.equal(controller.getSnapshot().busy, false)
+})

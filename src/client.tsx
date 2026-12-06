@@ -192,7 +192,7 @@ function Settings({ radar }: { radar: RadarController }) {
       if (file.size > 1_000_000) { setError('配置文件过大'); return }
       void file.text().then(text => setPending(validateConfig(JSON.parse(text)))).catch(e => setError(e instanceof Error ? e.message : '无法读取配置文件'))
     }}/>
-    {pending && <div className="mr-import-preview"><strong>确认替换当前配置</strong><p>{pending.instruments.length} 个自选 · {pending.alerts.length} 条提醒。保留当前隐藏状态。</p><div className="mr-button-row"><button className="mr-button" onClick={() => setPending(null)}>取消</button><button className="mr-button mr-primary" disabled={state.busy} onClick={() => { void radar.save(c => { Object.assign(c, pending, { revision: c.revision, hidden: c.hidden }) }).then(() => { setPending(null); radar.notify('配置已导入'); void radar.refresh() }).catch(() => {}) }}>确认导入</button></div></div>}
+    {pending && <div className="mr-import-preview"><strong>确认替换当前配置</strong><p>{pending.instruments.length} 个自选 · {pending.alerts.length} 条提醒。保留当前隐藏状态。</p><div className="mr-button-row"><button className="mr-button" onClick={() => setPending(null)}>取消</button><button className="mr-button mr-primary" disabled={state.busy} onClick={() => { void radar.save(c => { const { revision, hidden } = c; for (const k of Object.keys(c)) delete (c as unknown as Record<string, unknown>)[k]; Object.assign(c, pending, { revision, hidden }) }).then(() => { setPending(null); radar.notify('配置已导入'); void radar.refresh() }).catch(() => {}) }}>确认导入</button></div></div>}
     {error && <p className="mr-error" role="alert">{error}</p>}
     <div className="mr-source-note"><h3>数据与运行</h3><p>A 股、港股与美股报价来自腾讯财经（异常时自动切至新浪财经备用源），黄金与人民币汇率来自新浪财经；美股走势与美元指数（DXY）/10年期美债收益率（US10Y）主源为 Yahoo Finance（DXY 不可用时自动回退新浪财经），美股日线不可用时自动回退腾讯财经；美国非农/CPI 主源为美国劳工统计局（受限时自动回退圣路易斯联储 FRED 官方镜像）；黄金日线还可能来自上海黄金交易所。免费数据可能存在延迟或暂时不可用。</p><p>监测在 DSH 运行且电脑保持唤醒时进行。自选、持仓和提醒保存在本机当前 profile。</p><p>已内置 A 股、港股与美股官方节假日与半日市日历（覆盖当年及已公告年度，未收录年份自动平滑回退常规交易时段）。</p></div>
     {state.snapshot.diagnostics && state.snapshot.diagnostics.length > 0 && <details className="mr-holdings"><summary><span>连接与数据源诊断</span><Icon name="arrow" size={13}/></summary><div className="mr-holdings-body">{state.snapshot.diagnostics.map(d => <div className="mr-diag-row" key={d.market}><strong>{MARKET_LABEL[d.market]} · {d.activeSource}</strong><span>{d.lastOkAt ? `最近成功 ${EVENT_TIME.format(new Date(d.lastOkAt))}` : '尚未成功'}{d.fallbackCount > 0 ? ` · 备用切源 ${d.fallbackCount} 次` : ''}{d.consecutiveFailures > 0 ? ` · 连续失败 ${d.consecutiveFailures} 次（${d.lastError ?? ''}）` : ''}</span></div>)}</div></details>}
@@ -427,8 +427,8 @@ function HoldingDetails({ radar, instrument, quote, hideHoldings }: { radar: Rad
         <div><span>成本价</span><strong>{hideHoldings ? '****' : `${formatPrice(instrument.costPrice)} ${instrument.currency}`}</strong></div>
         <div><span>持仓涨跌</span><strong className={hideHoldings ? undefined : metrics.costReturnPercent >= 0 ? 'mr-up' : 'mr-down'}>{hideHoldings ? '****' : formatPercent(metrics.costReturnPercent)}</strong></div>
         {metrics.totalPnl !== undefined && <>
-          <div><span>持仓市值</span><strong>{hideHoldings ? '****' : `${formatPrice(metrics.marketValue)} ${instrument.currency}`}</strong></div>
-          <div><span>浮动盈亏</span><strong className={hideHoldings ? undefined : metrics.totalPnl >= 0 ? 'mr-up' : 'mr-down'}>{hideHoldings ? '****' : `${metrics.totalPnl >= 0 ? '+' : ''}${formatPrice(metrics.totalPnl)} ${instrument.currency}`}</strong></div>
+          <div><span>持仓市值</span><strong>{hideHoldings ? '****' : `${formatMoney(metrics.marketValue)} ${instrument.currency}`}</strong></div>
+          <div><span>浮动盈亏</span><strong className={hideHoldings ? undefined : metrics.totalPnl >= 0 ? 'mr-up' : 'mr-down'}>{hideHoldings ? '****' : `${metrics.totalPnl >= 0 ? '+' : ''}${formatMoney(metrics.totalPnl)} ${instrument.currency}`}</strong></div>
         </>}
       </div>}
       <form onSubmit={e => {
@@ -479,6 +479,9 @@ function InstrumentDetail({ radar, instrument, onBack, onRules }: { radar: Radar
     ...state.snapshot.config.instruments.filter(i => !BENCHMARK_INSTRUMENTS.some(b => b.id === i.id)),
   ].filter(i => i.id !== instrument.id)
   const compareTarget = compareChoices.find(i => i.id === compareId)
+  const compareTargetId = compareTarget?.id ?? ''
+  const compareTargetZone = compareTarget ? displayZone(compareTarget) : ''
+  const instrumentZone = displayZone(instrument)
   useEffect(() => {
     let stopped = false
     let timer: ReturnType<typeof setTimeout>
@@ -493,15 +496,15 @@ function InstrumentDetail({ radar, instrument, onBack, onRules }: { radar: Radar
   }, [radar, instrument.id, range])
   useEffect(() => {
     setCompareSeries(null); setCompareError('')
-    if (!compareTarget) return
-    if (range === '1d' && displayZone(compareTarget) !== displayZone(instrument)) {
+    if (!compareTargetId) return
+    if (range === '1d' && compareTargetZone !== instrumentZone) {
       setCompareError('跨时区标的仅支持 5 天及以上区间对比')
       return
     }
     let stopped = false
-    void radar.api.series(compareTarget.id, range).then(val => { if (!stopped) setCompareSeries(val) }).catch(e => { if (!stopped) setCompareError(e instanceof Error ? e.message : '对比基准走势暂不可用') })
+    void radar.api.series(compareTargetId, range).then(val => { if (!stopped) setCompareSeries(val) }).catch(e => { if (!stopped) setCompareError(e instanceof Error ? e.message : '对比基准走势暂不可用') })
     return () => { stopped = true }
-  }, [radar, compareTarget, instrument, range])
+  }, [radar, compareTargetId, compareTargetZone, instrumentZone, range])
   const original = state.snapshot.quotes[instrument.id]
   const quote = original && !state.connected ? { ...original, status: 'error' as const } : original
   const displayInstrument = quote?.instrument ?? instrument
@@ -594,9 +597,9 @@ function Dashboard({ radar }: { radar: RadarController }) {
           <div className="mr-list-toolbar"><div className="mr-market-tabs" role="tablist" aria-label="市场筛选">{(['all', 'gold', 'cn', 'hk', 'us', 'fx'] as const).map(id => <button role="tab" aria-selected={tab === id} key={id} className={tab === id ? 'mr-selected' : ''} onClick={() => setTab(id)}>{id === 'all' ? '全部' : MARKET_LABEL[id]}</button>)}</div><div style={{ display: 'flex', gap: 4 }}><button type="button" className="mr-text-button" onClick={() => setGroupMgrOpen(o => !o)}>分组</button><IconButton icon="plus" label="添加自选" onClick={() => setPage('add')}/></div></div>
           {(config.groups.length > 0 || groupMgrOpen) && <div className="mr-group-bar">
             {config.groups.length > 0 && <div className="mr-market-tabs"><button className={activeGroupTab === 'all' ? 'mr-selected' : ''} onClick={() => setGroupTab('all')}>全部分组</button>{config.groups.map(g => <button key={g.id} className={activeGroupTab === g.id ? 'mr-selected' : ''} onClick={() => setGroupTab(g.id)}>{g.name}</button>)}</div>}
-            {groupPortfolio && groupPortfolio.count > 0 && <p className="mr-muted" style={{ margin: '6px 0 0' }}>分组持仓：{config.hideHoldings ? '****' : `${formatPrice(groupPortfolio.totalMarketValue)} ${groupPortfolio.baseCurrency}（${formatPercent(groupPortfolio.totalReturnPercent)}）`}</p>}
+            {groupPortfolio && groupPortfolio.count > 0 && <p className="mr-muted" style={{ margin: '6px 0 0' }}>分组持仓：{config.hideHoldings ? '****' : `${formatMoney(groupPortfolio.totalMarketValue)} ${groupPortfolio.baseCurrency}（${formatPercent(groupPortfolio.totalReturnPercent)}）`}</p>}
             {groupMgrOpen && <div className="mr-group-mgr">
-              <form style={{ flexDirection: 'row', gap: 6 }} onSubmit={e => {
+              <form onSubmit={e => {
                 e.preventDefault()
                 const name = newGroup.trim()
                 if (!name || name.length > 24) return
@@ -604,7 +607,7 @@ function Dashboard({ radar }: { radar: RadarController }) {
                 void radar.save(c => { c.groups.push({ id: gid, name }) }).then(() => setNewGroup('')).catch(() => {})
               }}><input value={newGroup} maxLength={24} placeholder="新建分组名称（如 核心持仓）" onChange={e => setNewGroup(e.target.value)}/><button className="mr-button mr-primary" disabled={state.busy || !newGroup.trim() || config.groups.length >= 20}>创建</button></form>
               {config.groups.map(g => <div className="mr-group-mgr-item" key={g.id}>{editingGroup?.id === g.id
-                ? <form style={{ flexDirection: 'row', gap: 4, flex: 1 }} onSubmit={e => {
+                ? <form onSubmit={e => {
                     e.preventDefault()
                     const renamed = editingGroup.name.trim()
                     if (!renamed || renamed.length > 24) return

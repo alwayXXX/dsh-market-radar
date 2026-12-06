@@ -259,7 +259,7 @@ export class RadarEngine {
         const usedFallback = quotes.some(q => q.source.includes('备用源'))
         this.diagnostics.set(market, {
           market,
-          activeSource: quotes[0].source,
+          activeSource: [...new Set(quotes.map(q => q.source))].join(' / '),
           lastOkAt: new Date(this.now()).toISOString(),
           consecutiveFailures: 0,
           fallbackCount: (prev?.fallbackCount ?? 0) + (usedFallback ? 1 : 0),
@@ -284,15 +284,17 @@ export class RadarEngine {
       }
     }))
     if (!this.disposed && this.provider.fetchFxRates) {
-      const hasUsdHold = instruments.some(i => i.currency === 'USD' && (i.costPrice ?? 0) > 0 && (i.shares ?? 0) > 0)
-      const hasHkdHold = instruments.some(i => i.currency === 'HKD' && (i.costPrice ?? 0) > 0 && (i.shares ?? 0) > 0)
+      const holdingInsts = instruments.filter(i => (i.costPrice ?? 0) > 0 && (i.shares ?? 0) > 0)
+      const base = this.state.config.portfolioCurrency ?? 'CNY'
       const hasGold = instruments.some(i => i.market === 'gold')
       const hasCnyFx = instruments.some(i => i.symbol === 'USDCNH' || i.symbol === 'USDCNY')
-      const needUsd = hasUsdHold && !hasGold && !this.state.quotes['fx:USDCNH']
-      const needHkd = hasHkdHold && !hasGold && !hasCnyFx
+      const needUsd = (holdingInsts.some(i => i.currency === 'USD') || (base === 'USD' && holdingInsts.some(i => i.currency !== 'USD'))) && !hasGold && !this.state.quotes['fx:USDCNH']
+      const needHkd = holdingInsts.some(i => i.currency === 'HKD') && !hasGold && !hasCnyFx
       if ((needUsd || needHkd) && this.now() - this.lastFxFetchAt >= 300_000) {
-        this.lastFxFetchAt = this.now()
-        await this.provider.fetchFxRates(this.controller.signal).catch(() => {})
+        try {
+          await this.provider.fetchFxRates(this.controller.signal)
+          this.lastFxFetchAt = this.now()
+        } catch { /* retry on next refresh */ }
       }
     }
     if (!this.disposed) {

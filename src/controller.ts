@@ -162,7 +162,7 @@ export class RadarController {
     this.patch({ busy: true, error: '' })
     try { this.accept(await this.api.refresh()) }
     catch (error) { this.patch({ error: error instanceof Error ? error.message : '刷新失败' }) }
-    finally { this.patch({ busy: false }) }
+    finally { this.patch({ busy: this.pendingSaves > 0 }) }
   }
   async acknowledgeAlerts(ids: string[]): Promise<void> {
     try { this.accept(await this.api.acknowledgeAlerts(ids)) }

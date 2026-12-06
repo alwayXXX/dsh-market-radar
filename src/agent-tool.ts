@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { RadarEngine } from './engine.ts'
-import { computePortfolioSummary, displayZone, formatPercent, formatPrice, formatQuoteTime, snapshotText } from './snapshot.ts'
+import { computePortfolioSummary, displayZone, formatMoney, formatPercent, formatPrice, formatQuoteTime, snapshotText } from './snapshot.ts'
 import type { ChartRange, Instrument, Market, MarketEventsResult, EconomicIndicatorsResult } from './types.ts'
 
 interface HostToolContext extends Context {
@@ -131,7 +131,7 @@ export async function executeMarketRadarTool(engine: RadarEngine, args: Record<s
       const portfolio = computePortfolioSummary(targetInsts, snap.quotes, snap.config.portfolioCurrency ?? 'CNY', snap.fxRates)
       if (portfolio && portfolio.count > 0) {
         const weights = portfolio.marketWeights.map(w => `${w.market}=${w.weightPercent.toFixed(1)}%`).join('，')
-        sections.push(`### 多币种持仓汇总（${portfolio.baseCurrency}）\n- 估算总市值：${formatPrice(portfolio.totalMarketValue)} ${portfolio.baseCurrency}；累计浮盈：${portfolio.totalPnl >= 0 ? '+' : ''}${formatPrice(portfolio.totalPnl)} ${portfolio.baseCurrency}（${formatPercent(portfolio.totalReturnPercent)}）；市场权重：${weights || '—'}`)
+        sections.push(`### 多币种持仓汇总（${portfolio.baseCurrency}）\n- 估算总市值：${formatMoney(portfolio.totalMarketValue)} ${portfolio.baseCurrency}；累计浮盈：${portfolio.totalPnl >= 0 ? '+' : ''}${formatMoney(portfolio.totalPnl)} ${portfolio.baseCurrency}（${formatPercent(portfolio.totalReturnPercent)}）；市场权重：${weights || '—'}`)
       }
     }
     const [usEventsRes, cnEventsRes, econRes] = await Promise.allSettled([engine.marketEvents('us'), engine.marketEvents('cn'), engine.economicIndicators()])

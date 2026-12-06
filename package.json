@@ -1,6 +1,6 @@
 {
   "name": "dsh-market-radar",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "AI 原生跨市场投研工作台（DeepSeek Harness 插件）：黄金/A股/港股/美股/人民币与DXY·US10Y宏观锚点、基准强弱对比、多币种持仓、节假日日历、多源自动自愈及盘前/盘后投研简报工具。",
   "type": "module",
   "license": "MIT",

@@ -96,7 +96,7 @@ export function snapshotText(quotes: Quote[], options?: { goldSpread?: GoldSprea
       `  来源：${q.source}；源站时间：${q.asOf ?? '未知'}；获取时间：${q.receivedAt}；状态：${quoteStatusText(q)}`,
     ]
     if (holding) {
-      const pnlPart = holding.totalPnl !== undefined ? `；浮动盈亏：${holding.totalPnl >= 0 ? '+' : ''}${formatPrice(holding.totalPnl)} ${q.instrument.currency}` : ''
+      const pnlPart = holding.totalPnl !== undefined ? `；浮动盈亏：${holding.totalPnl >= 0 ? '+' : ''}${formatMoney(holding.totalPnl)} ${q.instrument.currency}` : ''
       lines.push(`  持仓参考：成本 ${q.instrument.costPrice}；收益率 ${formatPercent(holding.costReturnPercent)}${pnlPart}`)
     }
     return lines.join('\n')

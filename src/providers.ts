@@ -92,19 +92,7 @@ export function parseTencent(body: string, instruments: Instrument[], now = Date
     const asOf = sourceTime(f[30], i.market === 'us' ? 'America/New_York' : 'Asia/Shanghai')
     const unit = f.includes('ZS') ? '点' : f.includes('GP-ETF') || (i.market === 'cn' && f[61]?.trim() === 'ETF') ? '份' : i.unit
     const instrument: Instrument = { ...i, name: f[1].replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80), unit }
-    const change = previousClose === null ? null : price - previousClose
-    return [{
-      instrument,
-      price,
-      previousClose,
-      change,
-      changePercent: change === null ? null : change / previousClose! * 100,
-      source: '腾讯财经',
-      asOf,
-      receivedAt: new Date(now).toISOString(),
-      status: quoteStatus(i, asOf, now),
-      ...(i.market === 'us' ? { session: usSession(now) } : {}),
-    }]
+    return [buildQuote(instrument, price, previousClose, '腾讯财经', asOf, now)]
   })
 }
 export function parseSinaDxy(body: string, i: Instrument, now = Date.now()): Quote | null {
@@ -114,10 +102,7 @@ export function parseSinaDxy(body: string, i: Instrument, now = Date.now()): Quo
   if (f.length < 11) return null
   const price = positive(f[1])
   if (price === null) return null
-  const previousClose = positive(f[5])
-  const asOf = sourceTime(`${f[10]} ${f[0]}`, 'Asia/Shanghai')
-  const change = previousClose === null ? null : price - previousClose
-  return { instrument: i, price, previousClose, change, changePercent: change === null ? null : change / previousClose! * 100, source: '新浪财经（备用源）', asOf, receivedAt: new Date(now).toISOString(), status: quoteStatus(i, asOf, now) }
+  return buildQuote(i, price, positive(f[5]), '新浪财经（备用源）', sourceTime(`${f[10]} ${f[0]}`, 'Asia/Shanghai'), now)
 }
 export function parseSinaFxRate(body: string, symbol: 'USDCNH' | 'USDCNY' | 'HKDCNY' = 'USDCNH'): { rate: number; asOf: string | null } | null {
   const key = symbol === 'USDCNH' ? 'fx_susdcnh' : symbol === 'USDCNY' ? 'fx_susdcny' : 'fx_shkdcny'
@@ -138,20 +123,14 @@ export function parseSina(body: string, instruments: Instrument[], now = Date.no
       if (!f || f.length < 18) return []
       const price = positive(f[1])
       if (price === null) return []
-      const previousClose = positive(f[5])
-      const asOf = sourceTime(`${f[17]} ${f[0]}`, 'Asia/Shanghai')
-      const change = previousClose === null ? null : price - previousClose
-      return [{ instrument: i, price, previousClose, change, changePercent: change === null ? null : change / previousClose! * 100, source: '新浪财经', asOf, receivedAt: new Date(now).toISOString(), status: quoteStatus(i, asOf, now) }]
+      return [buildQuote(i, price, positive(f[5]), '新浪财经', sourceTime(`${f[17]} ${f[0]}`, 'Asia/Shanghai'), now)]
     }
     const f = rows.get(i.symbol === 'XAU' ? 'hf_XAU' : 'gds_AU9999')
     if (!f || f.length < 14) return []
     // Sina's field 7 matches the preceding daily close for both hf_XAU and gds_AU9999.
     const price = positive(f[0])
     if (price === null) return []
-    const previousClose = positive(f[7])
-    const asOf = sourceTime(`${f[12]} ${f[6]}`, 'Asia/Shanghai')
-    const change = previousClose === null ? null : price - previousClose
-    return [{ instrument: i, price, previousClose, change, changePercent: change === null ? null : change / previousClose! * 100, source: '新浪财经', asOf, receivedAt: new Date(now).toISOString(), status: quoteStatus(i, asOf, now) }]
+    return [buildQuote(i, price, positive(f[7]), '新浪财经', sourceTime(`${f[12]} ${f[6]}`, 'Asia/Shanghai'), now)]
   })
 }
 export function sanitizePoints(points: PricePoint[], gapMs = 5 * 60_000, limit = 1600): PricePoint[] {
@@ -305,8 +284,7 @@ export function parseYahooQuote(raw: unknown, i: Instrument, symbol: string, now
   if (price === null) return null
   const previousClose = positiveValue(meta.previousClose) ?? positiveValue(meta.chartPreviousClose)
   const asOf = typeof meta.regularMarketTime === 'number' && Number.isFinite(meta.regularMarketTime) ? new Date(meta.regularMarketTime * 1000).toISOString() : null
-  const change = previousClose === null ? null : price - previousClose
-  return { instrument: i, price, previousClose, change, changePercent: change === null ? null : change / previousClose! * 100, source: 'Yahoo Finance', asOf, receivedAt: new Date(now).toISOString(), status: quoteStatus(i, asOf, now) }
+  return buildQuote(i, price, previousClose, 'Yahoo Finance', asOf, now)
 }
 export function parseYahooSeries(raw: unknown, symbol: string, daily: boolean): PricePoint[] {
   const result = (raw as { chart?: { result?: Array<{ meta?: YahooChartMeta; timestamp?: unknown[]; indicators?: { quote?: Array<{ close?: unknown[] }> } }> } })?.chart?.result?.[0]

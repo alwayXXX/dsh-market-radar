@@ -703,3 +703,47 @@ test('engine preserves groupId across refresh/save, throttles FX fetch without g
   assert.doesNotMatch(text, /说明说明/)
   assert.match(text, /总市值 31,500\.00/)
 })
+
+test('validateConfig drops self-compare, engine fetches/retries FX for USD base, and parseTencent marks holiday reason', async t => {
+  const base = defaultConfig()
+  base.defaultCompare = { [base.instruments[0].id]: base.instruments[0].id, [base.instruments[1].id]: 'fx:DXY' }
+  const cleaned = validateConfig(JSON.parse(JSON.stringify(base)))
+  assert.equal(cleaned.defaultCompare?.[base.instruments[0].id], undefined)
+  assert.equal(cleaned.defaultCompare?.[base.instruments[1].id], 'fx:DXY')
+
+  let clock = Date.parse('2026-12-04T02:00:00Z')
+  let attempts = 0
+  const cnHold = { ...cn, costPrice: 1000, shares: 10 }
+  const usdCfg: RadarConfig = {
+    version: 2, revision: 0, instruments: [cnHold], groups: [],
+    pinned: [cnHold.id], alerts: [], hidden: false, colorMode: 'red-up', portfolioCurrency: 'USD',
+  }
+  const engine = new RadarEngine(
+    { async load() { return { config: usdCfg } }, async save() {} },
+    {
+      quotes: async items => items.map(item => quote(1200, clock, item)),
+      series: async () => [],
+      fetchFxRates: async () => {
+        attempts++
+        if (attempts === 1) throw new Error('temporary fx failure')
+      },
+      getFxRates: () => attempts >= 2 ? { usdCnh: { rate: 7.2, asOf: null } } : {},
+    },
+    () => clock,
+  )
+  t.after(() => engine.dispose())
+
+  const s1 = await engine.refresh(true)
+  assert.equal(attempts, 1)
+  assert.equal(s1.fxRates, undefined)
+
+  clock += 10_000
+  const s2 = await engine.refresh(true)
+  assert.equal(attempts, 2, 'retries FX fetch immediately after a failed attempt')
+  assert.equal(s2.fxRates?.usdCnh, 7.2)
+
+  const holidayNow = Date.parse('2026-10-01T02:00:00Z')
+  const [holidayQuote] = parseTencent(tencentRow('sh600519', '贵州茅台', '1500', '20261001100000'), [cn], holidayNow)
+  assert.equal(holidayQuote.status, 'closed')
+  assert.equal(holidayQuote.closedReason, 'holiday')
+})

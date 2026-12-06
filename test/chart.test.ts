@@ -107,3 +107,47 @@ test('normalizeComparison indexes both series to 0%, blocks cross-zone 1d, and r
   const sparkHtml = renderToStaticMarkup(createElement(Sparkline, { prices: [100, 102, 101, 105] }))
   assert.match(sparkHtml, /mr-sparkline mr-up/)
 })
+
+test('5d mixed-granularity comparison aligns daily and intraday series cleanly in both directions', () => {
+  const gold = instrumentFor('gold', 'AU9999')
+  const cnIdx = instrumentFor('cn', 'sh000001')
+  const goldDailyPoints = [
+    { time: Date.parse('2026-12-01T00:00:00+08:00'), price: 4200 },
+    { time: Date.parse('2026-12-02T00:00:00+08:00'), price: 4220 },
+    { time: Date.parse('2026-12-03T00:00:00+08:00'), price: 4250 },
+  ]
+  const cnMinutePoints = [
+    { time: Date.parse('2026-12-01T10:00:00+08:00'), price: 3300 },
+    { time: Date.parse('2026-12-01T15:00:00+08:00'), price: 3310 },
+    { time: Date.parse('2026-12-02T10:00:00+08:00'), price: 3320 },
+    { time: Date.parse('2026-12-02T15:00:00+08:00'), price: 3330 },
+    { time: Date.parse('2026-12-03T10:00:00+08:00'), price: 3340 },
+    { time: Date.parse('2026-12-03T15:00:00+08:00'), price: 3350 },
+  ]
+  const dailyPrimary = normalizeComparison(goldDailyPoints, cnMinutePoints, {
+    primaryZone: 'Asia/Shanghai', benchmarkZone: 'Asia/Shanghai', range: '5d', daily: true,
+  })
+  assert.ok(dailyPrimary.points)
+  assert.equal(dailyPrimary.points!.length, 3)
+  assert.equal(dailyPrimary.points![0].benchPrice, 3310)
+  assert.equal(dailyPrimary.points![2].benchPrice, 3350)
+
+  const minutePrimary = normalizeComparison(cnMinutePoints, goldDailyPoints, {
+    primaryZone: 'Asia/Shanghai', benchmarkZone: 'Asia/Shanghai', range: '5d', daily: true,
+  })
+  assert.ok(minutePrimary.points)
+  assert.equal(minutePrimary.points!.length, 3, 'intraday primary collapses to 1 close point per day')
+  assert.equal(minutePrimary.points![0].price, 3310)
+  assert.equal(minutePrimary.points![2].price, 3350)
+
+  const goldSeries: PriceSeries = { instrumentId: gold.id, range: '5d', points: goldDailyPoints, previousClose: null, source: '上海黄金交易所 Au99.99', coverage: 'provider', granularity: 'daily', updatedAt: '' }
+  const cnSeries: PriceSeries = { instrumentId: cnIdx.id, range: '5d', points: cnMinutePoints, previousClose: null, source: '腾讯财经', coverage: 'provider', granularity: 'minute', updatedAt: '' }
+
+  const htmlA = renderToStaticMarkup(createElement(PriceChart, { instrument: gold, series: goldSeries, comparison: { instrument: cnIdx, series: cnSeries } }))
+  assert.match(htmlA, /mr-chart-bench/)
+  assert.doesNotMatch(htmlA, /无足够重叠数据/)
+
+  const htmlB = renderToStaticMarkup(createElement(PriceChart, { instrument: cnIdx, series: cnSeries, comparison: { instrument: gold, series: goldSeries } }))
+  assert.match(htmlB, /mr-chart-bench/)
+  assert.doesNotMatch(htmlB, /无足够重叠数据/)
+})
