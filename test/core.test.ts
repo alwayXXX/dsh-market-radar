@@ -447,3 +447,26 @@ test('holdings validation, metrics, immediate save sync, and hideHoldings redact
     assert.equal(saved.quotes['gold:XAU'].instrument.costPrice, 3400)
   } finally { e.dispose() }
 })
+
+test('DXY and US10Y presets, aliases, market hours, and display timezone behave correctly', () => {
+  const dxy = instrumentFor('fx', 'DX-Y.NYB')
+  assert.equal(dxy.id, 'fx:DXY')
+  assert.equal(dxy.unit, '点')
+  assert.equal(dxy.currency, 'USD')
+
+  const tnx = instrumentFor('fx', '^TNX')
+  assert.equal(tnx.id, 'fx:US10Y')
+  assert.equal(tnx.unit, '%')
+  assert.equal(tnx.currency, 'USD')
+  assert.equal(instrumentFor('fx', 'tnx').id, 'fx:US10Y')
+
+  // US10Y Chicago regular hours: 07:20-14:00 CT (CST in Dec = UTC-6 => 13:20-20:00Z)
+  assert.equal(scheduledClosed(tnx, Date.parse('2026-12-04T13:15:00Z')), true, 'US10Y before 07:20 CT closed')
+  assert.equal(scheduledClosed(tnx, Date.parse('2026-12-04T15:00:00Z')), false, 'US10Y 09:00 CT open')
+  assert.equal(scheduledClosed(tnx, Date.parse('2026-12-04T20:05:00Z')), true, 'US10Y after 14:00 CT closed')
+  assert.equal(scheduledClosed(dxy, Date.parse('2026-12-04T20:05:00Z')), false, 'DXY open weekday 24h')
+
+  assert.match(formatQuoteTime(dxy, '2026-12-04T15:00:00.000Z') ?? '', /纽约时间/)
+  assert.match(formatQuoteTime(tnx, '2026-12-04T15:00:00.000Z') ?? '', /纽约时间/)
+  assert.match(formatQuoteTime(instrumentFor('fx', 'USDCNH'), '2026-12-04T15:00:00.000Z') ?? '', /北京时间/)
+})

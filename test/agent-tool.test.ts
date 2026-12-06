@@ -67,6 +67,18 @@ test('market_radar_query agent tool registers cleanly, serves watchlist/quote/ev
   assert.match(quoteRes.markdown, /hk00700/)
   assert.match(quoteRes.markdown, /走势区间（1m/)
 
+  ;(engine as unknown as { economicIndicators: typeof engine.economicIndicators }).economicIndicators = async () => ({
+    indicators: [
+      { id: 'cn_pmi', period: '2026-11', value: 49.4, previous: 49.8, history: [], fetchedAt: '2026-12-06T00:00:00Z' },
+      { id: 'cn_cpi', period: '2026-10', value: 0.7, previous: 0, history: [], fetchedAt: '2026-12-06T00:00:00Z' },
+    ],
+    unavailable: [],
+  })
+  ;(engine as unknown as { marketEvents: typeof engine.marketEvents }).marketEvents = async () => ({ events: [], unavailable: [] })
+  const eventsRes = await tool.execute({ action: 'events', market: 'cn' })
+  assert.match(eventsRes.markdown, /中国制造业 PMI/)
+  assert.match(eventsRes.markdown, /中国 CPI 同比/)
+
   await assert.rejects(() => tool.execute({ action: 'bad' as never }), /无效的 action/)
   await ctx.fiber.dispose()
   assert.equal(registered.has('market_radar_query'), false)

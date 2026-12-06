@@ -9,7 +9,7 @@ export interface Instrument {
   symbol: string
   name: string
   currency: 'CNY' | 'HKD' | 'USD'
-  unit: '克' | '盎司' | '股' | '份' | '点' | '美元'
+  unit: '克' | '盎司' | '股' | '份' | '点' | '美元' | '%'
   costPrice?: number
   shares?: number
 }
@@ -78,7 +78,7 @@ export interface MarketImpact {
   direction: 'positive' | 'negative' | 'mixed' | 'uncertain'
   reason: string
 }
-export type EconomicIndicatorId = 'payroll' | 'cpi'
+export type EconomicIndicatorId = 'payroll' | 'cpi' | 'cn_pmi' | 'cn_cpi'
 export interface EconomicIndicator {
   id: EconomicIndicatorId
   period: string
@@ -86,6 +86,7 @@ export interface EconomicIndicator {
   previous: number | null
   history: { period: string; value: number | null }[]
   fetchedAt: string
+  sourceUrl?: string
 }
 export interface EconomicIndicatorsResult {
   indicators: EconomicIndicator[]

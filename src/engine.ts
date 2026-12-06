@@ -142,7 +142,7 @@ export class RadarEngine {
   }
   economicIndicators() { return this.economicFeed.load() }
   async economicIndicatorPreview(id: EconomicIndicatorId, fetchedAt: string) {
-    if (id !== 'payroll' && id !== 'cpi') throw new Error('经济指标无效')
+    if (!['cn_pmi', 'cn_cpi', 'payroll', 'cpi'].includes(id)) throw new Error('经济指标无效')
     const { indicators } = await this.economicFeed.load()
     const indicator = indicators.find(item => item.id === id)
     if (!indicator || indicator.value === null) throw new Error('当前数据不足，暂无法生成判断')

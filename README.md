@@ -32,10 +32,11 @@
    - **A 股**：支持输入 6 位代码检索交易所候选，也可直接输入带前缀代码（如 `sh600519`、`sz000001`、`sh000001`）。
    - **港股**：支持 5 位数字代码（如 `00700` 或 `700`）以及恒生指数 `HSI`、恒生科技 `HSTECH`、国企指数 `HSCEI`。
    - **美股**：支持个股与 ETF（如 `AAPL`、`VOO`）、带点股类（如 `BRK.B`）以及主要指数（`.INX`、`.DJI`、`.IXIC`、`.NDX`）。
-   - **汇率**：支持 `USDCNH`（美元兑离岸人民币）与 `USDCNY`（美元兑在岸人民币）。
+   - **汇率与宏观**：支持 `USDCNH`（美元兑离岸人民币）、`USDCNY`（美元兑在岸人民币）、`DXY`（美元指数）及 `US10Y`（10 年期美债收益率）。
 
 2. **价格走势、时区与黄金价差**
-   点击自选进入详情页，可切换 1 天至 Max 区间。缺失时段留空、孤立断点保留圆点标记，时间按市场本地时区显示（美股纽约时间，A 股/港股/黄金/汇率北京时间）。查看 `XAU` 或 `AU9999` 详情时会自动展示按离岸人民币汇率折算的内外盘价差。
+   - **美股、汇率与宏观**：支持美股纽约时间，以及 `DXY`/`US10Y`（Yahoo Finance 5 分钟分时与多周期历史，`DXY` 支持新浪财经报价回退）。
+   - **黄金内外盘价差**：查看 `XAU` 或 `AU9999` 详情时会自动展示按离岸人民币汇率折算的内外盘价差。
 
 3. **持仓成本与防窥设置**
    在标的详情展开「持仓成本与盈亏」录入成本价（数量可选），即可查看持仓收益率与浮动盈亏。在「设置」中可随时开启：
@@ -44,7 +45,7 @@
 
 4. **市场事件与经济数据**
    - A 股详情展示国家统计局近期发布；美股与黄金详情展示美联储公告与下一次美国 CPI 计划时间；港股详情可在两者间切换。
-   - 自选看板底部可展开「经济数据」查看美国非农就业月度变化与美国 CPI 同比，支持按需调用 DSH 模型生成解读。
+   - 自选看板底部可展开「经济数据」查看**中国制造业 PMI**、**中国 CPI 同比**与美国非农就业月度变化、美国 CPI 同比，支持按需调用 DSH 模型生成解读。
 
 5. **提醒、桌面通知与快捷键**
    支持「价格高于/低于」与「当日涨幅/跌幅/涨跌幅绝对值达到」五类条件（默认冷却 15 分钟）。在「提醒」或「设置」开启「系统桌面通知提醒」且系统授权后，新触发的提醒会同步弹出桌面通知。DSH 获得焦点时按 **Ctrl+Shift+F9**（Windows）或 **Command+Shift+F9**（macOS）可一键隐藏界面并强制静音全部提醒。
@@ -57,12 +58,12 @@
 | 用途 | 来源 |
 | --- | --- |
 | A 股、港股、美股报价与分时；A 股/港股日线；美股日线备用源；在岸人民币备用日线 | 腾讯财经（`qt.gtimg.cn`、`web.ifzq.gtimg.cn`） |
-| 黄金与汇率报价、`XAU` 分时和日线、外汇日线 | 新浪财经（`hq.sinajs.cn`、`stock2.finance.sina.com.cn`、`vip.stock.finance.sina.com.cn`） |
-| 美股五日及日线主源 | Yahoo Finance（`query1.finance.yahoo.com`） |
+| 黄金与汇率报价、`XAU` 分时和日线、外汇日线、`DXY` 备用报价 | 新浪财经（`hq.sinajs.cn`、`stock2.finance.sina.com.cn`、`vip.stock.finance.sina.com.cn`） |
+| 美股五日及日线主源、`DXY` / `US10Y` 报价与走势 | Yahoo Finance（`query1.finance.yahoo.com`） |
 | `Au99.99` 日线 | 上海黄金交易所（`www.sge.com.cn`） |
-| A 股市场事件 | 国家统计局数据发布 RSS（`www.stats.gov.cn`） |
+| A 股市场事件与**中国制造业 PMI / CPI** | 国家统计局数据发布 RSS（`www.stats.gov.cn`） |
 | 美股及黄金市场事件 | 美联储（`www.federalreserve.gov`）、美国劳工统计局（`www.bls.gov`）、纽约联储（`www.newyorkfed.org`） |
-| 经济数据 | 美国劳工统计局公开 API（`api.bls.gov`） |
+| 美国经济数据 | 美国劳工统计局公开 API（`api.bls.gov`） |
 
 - **刷新与时段**：看板打开或有提醒规则启用时通常每 15 秒刷新一次，其余时间每 60 秒刷新一次；过期报价不触发提醒。`XAU` 遵循美东冬夏令时与每日 17:00–18:00 休市窗口，美股盘前（04:00–09:30 ET）与盘后（16:00–20:00 ET）显示对应时段标签。
 - **本地与隐私**：行情与宏观数据由本机 DSH 宿主直连官方/公开接口，无需 API Key。自选、持仓与提醒保存在本机当前 profile；AI 解读与只读工具仅在用户主动触发或对话调用时传输行情上下文。
@@ -80,7 +81,7 @@
 DSH Market Radar brings gold, China A-share, Hong Kong stock, US stock, and RMB FX quotes to the DeepSeek Harness desktop app.
 
 ### Key Capabilities
-- **Multi-market watchlist & Gold spread**: Track gold (`XAU`, `AU9999`), China A-shares (`sh`/`sz`/`bj`), HK stocks and indices (`00700`, `HSI`, `HSTECH`, `HSCEI`), US equities/ETFs/indices (`AAPL`, `VOO`, `BRK.B`, `.INX`, `.DJI`, `.IXIC`, `.NDX`), and RMB FX (`USDCNH`, `USDCNY`). Gold details show live domestic/international spread (`Au99.99` vs `XAU` converted via `USD/CNH`).
+- **Multi-market watchlist & Macro anchors**: Track gold (`XAU`, `AU9999`), China A-shares (`sh`/`sz`/`bj`), HK stocks and indices (`00700`, `HSI`, `HSTECH`, `HSCEI`), US equities/ETFs/indices (`AAPL`, `VOO`, `BRK.B`, `.INX`, `.DJI`, `.IXIC`, `.NDX`), RMB FX (`USDCNH`, `USDCNY`), and global macro anchors (`DXY` US Dollar Index, `US10Y` 10Y US Treasury Yield). Gold details show live domestic/international spread (`Au99.99` vs `XAU` converted via `USD/CNH`).
 - **Resilient charts & market hours**: View 1D–Max charts; US history automatically falls back to Tencent adjusted daily bars when Yahoo Finance fails, and US quotes label pre-market and after-hours sessions clearly.
 - **Holdings, stealth mode & alerts**: Optionally enter cost basis and shares per instrument, mask amounts via **Hide holdings**, toggle **Minimal bottom bar** to show monochrome codes only, and enable optional **Desktop notifications** alongside threshold alerts (`Ctrl/Cmd+Shift+F9` hides and mutes).
 - **DSH AI integration**: Exposes a read-only `market_radar_query` agent tool (respecting `hideHoldings`) in addition to manual editable chat draft snapshots and on-demand NBS/Fed/BLS event and macro previews.

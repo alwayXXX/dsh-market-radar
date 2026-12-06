@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import type { Instrument, PriceSeries } from './types.ts'
-import { formatPrice } from './snapshot.ts'
+import { displayZone, formatPrice } from './snapshot.ts'
 export function PriceChart({ series, instrument }: { series: PriceSeries; instrument: Instrument }) {
   const [hover, setHover] = useState<number | null>(null)
   const points = series.points
@@ -21,7 +21,7 @@ export function PriceChart({ series, instrument }: { series: PriceSeries; instru
   if (!points.length || !geometry) return <div className="mr-chart-empty">暂无走势数据<span>{series.error ?? (series.coverage === 'sampled' ? '行情更新后会记录有效采样。' : '此时间范围没有可用历史数据。')}</span></div>
   const index = Math.min(hover ?? points.length - 1, points.length - 1)
   const point = points[index]
-  const zone = instrument.market === 'us' ? 'America/New_York' : 'Asia/Shanghai'
+  const zone = displayZone(instrument)
   const readingTime = (stamp: number) => new Intl.DateTimeFormat('zh-CN', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', ...(series.granularity === 'daily' ? {} : { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' as const }) }).format(stamp)
   const axisTime = (stamp: number) => new Intl.DateTimeFormat('zh-CN', { timeZone: zone, ...(series.range === '1d' ? { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' as const } : { ...(['1y', '5y', 'max'].includes(series.range) ? { year: 'numeric' as const } : {}), month: '2-digit', day: '2-digit' }) }).format(stamp)
   const begin = points[0].time, end = points.at(-1)!.time

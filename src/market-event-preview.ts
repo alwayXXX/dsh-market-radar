@@ -56,10 +56,18 @@ export class MarketEventPreviewer {
     if (cached) return cached
     const existing = this.pending.get(key)
     if (existing) return existing
-    const name = indicator.id === 'payroll' ? '美国非农就业月度变化（季调，万人，前值可能修订）' : '美国 CPI 同比（未季调，%）'
+    const cn = indicator.id === 'cn_pmi' || indicator.id === 'cn_cpi'
+    const sourceName = cn ? '中国国家统计局' : '美国劳工统计局'
+    const labels: Record<EconomicIndicator['id'], string> = {
+      cn_pmi: '中国制造业采购经理指数 PMI（%，50 为荣枯线）',
+      cn_cpi: '中国居民消费价格指数 CPI 同比（%）',
+      payroll: '美国非农就业月度变化（季调，万人，前值可能修订）',
+      cpi: '美国 CPI 同比（未季调，%）',
+    }
+    const name = labels[indicator.id]
     const history = indicator.history.map(point => `${point.period}：${point.value === null ? '缺失' : point.value.toFixed(2)}`).join('；')
-    const data = `指标：${name}\n最新月份：${indicator.period}\n最新值：${indicator.value.toFixed(2)}\n前月值：${indicator.previous === null ? '缺失' : indicator.previous.toFixed(2)}\n历史：${history}\n获取时间：${indicator.fetchedAt}\n来源：美国劳工统计局。没有提供市场预期、实时价格或其他宏观数据。`
-    const request = this.generate(data, '基于美国劳工统计局已获取数据，不含市场预期', 'us').then(value => {
+    const data = `指标：${name}\n最新月份：${indicator.period}\n最新值：${indicator.value.toFixed(2)}\n前月值：${indicator.previous === null ? '缺失' : indicator.previous.toFixed(2)}\n历史：${history}\n获取时间：${indicator.fetchedAt}\n来源：${sourceName}。没有提供市场预期、实时价格或其他宏观数据。`
+    const request = this.generate(data, `基于${sourceName}已获取数据，不含市场预期`, cn ? 'cn' : 'us').then(value => {
       if (this.cache.size >= 10) this.cache.delete(this.cache.keys().next().value!)
       this.cache.set(key, value)
       return value

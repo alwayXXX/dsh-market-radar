@@ -269,3 +269,58 @@ test('FX daily history parses Sina forex K-line and supports HK minute/daily ser
   assert.deepEqual((await provider.series(hk, AbortSignal.timeout(5000))).map(p => p.price), [339, 341.2])
   assert.deepEqual((await provider.history(hk, '1m', AbortSignal.timeout(5000))).points.map(p => p.price), [334.4])
 })
+
+test('DXY and US10Y quotes/series/history parse Yahoo Chicago & NY charts and fall back DXY to Sina DINIW', async () => {
+  let dxyYahooDown = false
+  const fetcher: typeof fetch = async input => {
+    const url = String(input)
+    if (url.includes('hq.sinajs.cn/list=')) {
+      return new Response([
+        'var hq_str_fx_susdcnh="14:00:00,7.2000,7.2010,7.2000,0,7.1900,7.2100,7.1800,7.2000,离岸人民币,0.14,0.01,0,,7.3,7.1,,2026-12-04";',
+        'var hq_str_DINIW="06:06:42,104.9478,104.9478,105.0374,6620,105.0501,105.3102,104.6482,104.9478,美元指数,2026-12-05";',
+      ].join(''))
+    }
+    if (url.includes('DX-Y.NYB')) {
+      if (dxyYahooDown) return new Response('unavailable', { status: 503 })
+      return new Response(JSON.stringify({
+        chart: {
+          result: [{
+            meta: { symbol: 'DX-Y.NYB', currency: 'USD', exchangeTimezoneName: 'America/New_York', dataGranularity: '5m', regularMarketPrice: 104.95, chartPreviousClose: 104.9, regularMarketTime: 1796396400 },
+            timestamp: [1796396100, 1796396400],
+            indicators: { quote: [{ close: [104.91, 104.95] }] },
+          }],
+        },
+      }))
+    }
+    if (url.includes('%5ETNX')) {
+      const daily = url.includes('interval=1d')
+      return new Response(JSON.stringify({
+        chart: {
+          result: [{
+            meta: { symbol: '^TNX', currency: 'USD', exchangeTimezoneName: 'America/Chicago', dataGranularity: daily ? '1d' : '5m', regularMarketPrice: 5.022, chartPreviousClose: 5.076, regularMarketTime: 1796396400 },
+            timestamp: [1796310000, 1796396400],
+            indicators: { quote: [{ close: [5.05, 5.022] }] },
+          }],
+        },
+      }))
+    }
+    throw new Error('unexpected url ' + url)
+  }
+  const provider = new PublicMarketProvider(fetcher, () => at('20261205120000'))
+  const fxList = [instrumentFor('fx', 'USDCNH'), instrumentFor('fx', 'DXY'), instrumentFor('fx', 'US10Y')]
+  const qs = await provider.quotes(fxList, AbortSignal.timeout(5000))
+  assert.deepEqual(qs.map(q => [q.instrument.symbol, q.price, q.source]), [
+    ['USDCNH', 7.2, '新浪财经'],
+    ['DXY', 104.95, 'Yahoo Finance'],
+    ['US10Y', 5.022, 'Yahoo Finance'],
+  ])
+  assert.deepEqual((await provider.series(fxList[2], AbortSignal.timeout(5000))).map(p => p.price), [5.05, 5.022])
+  const tnxHist = await provider.history(fxList[2], '1y', AbortSignal.timeout(5000))
+  assert.equal(tnxHist.source, 'Yahoo Finance')
+  assert.deepEqual(tnxHist.points.map(p => p.price), [5.05, 5.022])
+
+  dxyYahooDown = true
+  const fallbackQs = await provider.quotes([fxList[1]], AbortSignal.timeout(5000))
+  assert.equal(fallbackQs[0].price, 104.9478)
+  assert.equal(fallbackQs[0].source, '新浪财经（备用源）')
+})

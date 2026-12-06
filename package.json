@@ -1,7 +1,7 @@
 {
   "name": "dsh-market-radar",
-  "version": "0.2.2",
-  "description": "在 DeepSeek Harness 查看黄金、A 股、港股、美股与人民币汇率行情，支持持仓成本盈亏、防窥底栏、黄金内外盘价差、桌面提醒及 DSH Agent 只读查询工具。",
+  "version": "0.2.3",
+  "description": "在 DeepSeek Harness 查看黄金、A 股、港股、美股、人民币汇率及美元指数/10年期美债宏观锚点，支持持仓成本盈亏、防窥底栏、中美双边经济数据、桌面提醒及 DSH Agent 只读查询工具。",
   "type": "module",
   "license": "MIT",
   "main": "./lib/index.js",

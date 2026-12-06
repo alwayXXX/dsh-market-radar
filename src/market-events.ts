@@ -7,12 +7,12 @@ const FED_FEED = 'https://www.federalreserve.gov/feeds/press_monetary.xml'
 const BLS_FEED = 'https://www.bls.gov/schedule/news_release/bls.ics'
 const CPI_SCHEDULE = 'https://www.bls.gov/schedule/news_release/cpi.htm'
 const NY_FED_CALENDARS = 'https://www.newyorkfed.org/research/calendars/'
-const NBS_FEED = 'https://www.stats.gov.cn/sj/zxfb/rss.xml'
+export const NBS_FEED = 'https://www.stats.gov.cn/sj/zxfb/rss.xml'
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 const DAY_MS = 86_400_000
 const MAX_FEED_BYTES = 256 * 1024
 // This official RSS embeds full articles and was over 4 MB in live checks.
-const MAX_NBS_FEED_BYTES = 8 * 1024 * 1024
+export const MAX_NBS_FEED_BYTES = 8 * 1024 * 1024
 const CN_WINDOW_MS = 45 * DAY_MS
 const CN_EVENT_LIMIT = 5
 const CN_ARTICLE_LIMIT = 12_000

@@ -46,8 +46,14 @@ function formatEventsMarkdown(market: Market, eventsResult?: MarketEventsResult,
     sections.push(`### ${market === 'cn' ? 'A 股宏观数据发布（国家统计局）' : '美联储与美国 CPI 事件'}\n${lines.length ? lines.join('\n') : '- 近期暂无可显示事件'}`)
   }
   if (economicResult) {
+    const labels: Record<string, string> = {
+      cn_pmi: '中国制造业 PMI（%）',
+      cn_cpi: '中国 CPI 同比（%）',
+      payroll: '美国非农就业变化（万人）',
+      cpi: '美国 CPI 同比（%）',
+    }
     const lines = economicResult.indicators.map(ind => {
-      const label = ind.id === 'payroll' ? '美国非农就业变化（万人）' : '美国 CPI 同比（%）'
+      const label = labels[ind.id] ?? ind.id
       return `- ${label}（${ind.period}）：${ind.value === null ? '暂无' : ind.value}，前值 ${ind.previous === null ? '暂无' : ind.previous}（获取于 ${ind.fetchedAt}）`
     })
     if (economicResult.unavailable.length) lines.push(`- 不可用指标：${economicResult.unavailable.join('、')}`)

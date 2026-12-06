@@ -1,14 +1,74 @@
-import { fetchFeed } from './market-events.ts'
+import { fetchFeed, MAX_NBS_FEED_BYTES, NBS_FEED } from './market-events.ts'
 import type { EconomicIndicator, EconomicIndicatorId, EconomicIndicatorsResult } from './types.ts'
 
 const SERIES = { payroll: 'CES0000000001', cpi: 'CUUR0000SA0' } as const
+const NBS_LIST_URL = 'https://www.stats.gov.cn/sj/zxfb/'
+function cleanNbsText(raw: string): string {
+  return raw
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;|&#160;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+function buildNbsIndicator(id: 'cn_pmi' | 'cn_cpi', rows: { period: string; value: number; url?: string }[], fetchedAt: string): EconomicIndicator | undefined {
+  if (!rows.length) return undefined
+  const seen = new Map<string, { period: string; value: number; url?: string }>()
+  for (const row of rows) if (!seen.has(row.period)) seen.set(row.period, row)
+  const sorted = [...seen.values()].sort((a, b) => a.period.localeCompare(b.period)).slice(-12)
+  const latest = sorted[sorted.length - 1]
+  const previous = sorted.length >= 2 ? sorted[sorted.length - 2].value : null
+  const sourceUrl = latest.url && /^https?:\/\//i.test(latest.url) ? latest.url : NBS_LIST_URL
+  return { id, period: latest.period, value: latest.value, previous, history: sorted.map(p => ({ period: p.period, value: p.value })), fetchedAt, sourceUrl }
+}
+export function parseNbsEconomicIndicators(xml: string, fetchedAt: string): Partial<Record<'cn_pmi' | 'cn_cpi', EconomicIndicator>> {
+  const pmiRows: { period: string; value: number; url?: string }[] = []
+  const cpiRows: { period: string; value: number; url?: string }[] = []
+  for (const match of xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)) {
+    const item = match[1]
+    const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(item)
+    if (!titleMatch) continue
+    const title = cleanNbsText(titleMatch[1])
+    const linkMatch = /<link\b[^>]*>([\s\S]*?)<\/link>/i.exec(item)
+    const url = linkMatch ? cleanNbsText(linkMatch[1]) : undefined
+    const pmiTitle = /^(\d{4})年(\d{1,2})月份?中国采购经理指数运行情况/.exec(title)
+    if (pmiTitle) {
+      const month = Number(pmiTitle[2])
+      if (month >= 1 && month <= 12) {
+        const bodyMatch = /<(?:content(?::encoded)?|description)\b[^>]*>([\s\S]*?)<\/(?:content(?::encoded)?|description)>/i.exec(item)
+        const body = bodyMatch ? cleanNbsText(bodyMatch[1]) : ''
+        const pmiVal = /制造业采购经理指数[（(]PMI[)）]?\s*为\s*(\d+(?:\.\d+)?)\s*%/.exec(body)
+        if (pmiVal) pmiRows.push({ period: monthKey(Number(pmiTitle[1]), month), value: Number(pmiVal[1]), url })
+      }
+      continue
+    }
+    const cpiTitle = /^(\d{4})年(\d{1,2})月份?居民消费价格(?:同比)?(上涨|下降|持平)(?:(\d+(?:\.\d+)?)%)?/.exec(title)
+    if (cpiTitle) {
+      const month = Number(cpiTitle[2])
+      if (month >= 1 && month <= 12) {
+        const dir = cpiTitle[3]
+        const rawNum = cpiTitle[4]
+        const value = dir === '持平' ? 0 : rawNum ? (dir === '下降' ? -Number(rawNum) : Number(rawNum)) : null
+        if (value !== null && Number.isFinite(value)) cpiRows.push({ period: monthKey(Number(cpiTitle[1]), month), value, url })
+      }
+    }
+  }
+  const cn_pmi = buildNbsIndicator('cn_pmi', pmiRows, fetchedAt)
+  const cn_cpi = buildNbsIndicator('cn_cpi', cpiRows, fetchedAt)
+  return { ...(cn_pmi ? { cn_pmi } : {}), ...(cn_cpi ? { cn_cpi } : {}) }
+}
 
 function monthKey(year: number, month: number): string {
   const date = new Date(Date.UTC(year, month - 1, 1))
   return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`
 }
 
-export function parseBlsIndicator(raw: string, id: EconomicIndicatorId, fetchedAt: string): EconomicIndicator {
+export function parseBlsIndicator(raw: string, id: 'payroll' | 'cpi', fetchedAt: string): EconomicIndicator {
   const result: unknown = JSON.parse(raw)
   if (!result || typeof result !== 'object') throw new Error('经济数据格式无效')
   const record = result as { status?: unknown; Results?: { series?: { seriesID?: unknown; data?: unknown }[] } }
@@ -41,7 +101,7 @@ export function parseBlsIndicator(raw: string, id: EconomicIndicatorId, fetchedA
   return { id, period: latest, value: calculate(latest), previous: calculate(monthKey(year, month - 1)), history, fetchedAt }
 }
 
-const INDICATOR_IDS: EconomicIndicatorId[] = ['payroll', 'cpi']
+const INDICATOR_IDS: EconomicIndicatorId[] = ['cn_pmi', 'cn_cpi', 'payroll', 'cpi']
 
 export class EconomicIndicatorsFeed {
   private pending?: Promise<EconomicIndicatorsResult>
@@ -65,7 +125,15 @@ export class EconomicIndicatorsFeed {
       return !entry || now >= entry.expires
     })
     const fetchedAt = new Date(now).toISOString()
+    let nbsPromise: Promise<Partial<Record<'cn_pmi' | 'cn_cpi', EconomicIndicator>>> | null = null
+    const loadNbs = () => nbsPromise ??= fetchFeed(this.fetcher, NBS_FEED, this.signal, MAX_NBS_FEED_BYTES).then(xml => parseNbsEconomicIndicators(xml, fetchedAt))
     const results = await Promise.allSettled(missing.map(async id => {
+      if (id === 'cn_pmi' || id === 'cn_cpi') {
+        const parsed = await loadNbs()
+        const indicator = parsed[id]
+        if (!indicator) throw new Error(`国家统计局暂未包含 ${id}`)
+        return indicator
+      }
       const url = `https://api.bls.gov/publicAPI/v1/timeseries/data/${SERIES[id]}`
       return parseBlsIndicator(await fetchFeed(this.fetcher, url, this.signal), id, fetchedAt)
     }))

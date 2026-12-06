@@ -27,10 +27,13 @@ export function computeHoldingMetrics(instrument: Instrument, quote?: Quote): { 
     dayPnl: quote.change === null ? null : quote.change * instrument.shares,
   }
 }
+export function displayZone(instrument: Instrument): string {
+  return instrument.market === 'us' || instrument.symbol === 'DXY' || instrument.symbol === 'US10Y' ? 'America/New_York' : 'Asia/Shanghai'
+}
 export function formatQuoteTime(instrument: Instrument, asOf: string | null): string | null {
   const stamp = asOf ? Date.parse(asOf) : NaN
   if (!Number.isFinite(stamp)) return null
-  const zone = instrument.market === 'us' ? 'America/New_York' : 'Asia/Shanghai'
+  const zone = displayZone(instrument)
   const formatted = new Intl.DateTimeFormat('zh-CN', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(stamp)
   return `${formatted}${zone === 'America/New_York' ? '（纽约时间）' : '（北京时间）'}`
 }

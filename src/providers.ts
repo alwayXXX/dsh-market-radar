@@ -46,6 +46,18 @@ export function parseTencent(body: string, instruments: Instrument[], now = Date
     }]
   })
 }
+export function parseSinaDxy(body: string, i: Instrument, now = Date.now()): Quote | null {
+  const match = /\bvar\s+hq_str_DINIW="([^"\r\n]*)"\s*;/.exec(body)
+  if (!match) return null
+  const f = match[1].split(',')
+  if (f.length < 11) return null
+  const price = positive(f[1])
+  if (price === null) return null
+  const previousClose = positive(f[5])
+  const asOf = sourceTime(`${f[10]} ${f[0]}`, 'Asia/Shanghai')
+  const change = previousClose === null ? null : price - previousClose
+  return { instrument: i, price, previousClose, change, changePercent: change === null ? null : change / previousClose! * 100, source: '新浪财经（备用源）', asOf, receivedAt: new Date(now).toISOString(), status: quoteStatus(i, asOf, now) }
+}
 export function parseSinaFxRate(body: string, symbol: 'USDCNH' | 'USDCNY' = 'USDCNH'): { rate: number; asOf: string | null } | null {
   const key = symbol === 'USDCNH' ? 'fx_susdcnh' : 'fx_susdcny'
   const match = new RegExp(`\\bvar\\s+hq_str_${key}="([^"\\r\\n]*)"\\s*;`).exec(body)
@@ -214,16 +226,30 @@ export function parseSgeDaily(raw: unknown): PricePoint[] {
   })
 }
 const YAHOO_INDEX: Record<string, string> = { '.INX': '^GSPC', '.DJI': '^DJI', '.IXIC': '^IXIC', '.NDX': '^NDX' }
+const YAHOO_FX_MACRO: Record<string, string> = { DXY: 'DX-Y.NYB', US10Y: '^TNX' }
+const YAHOO_ZONES = new Set(['America/New_York', 'America/Chicago'])
+type YahooChartMeta = { symbol?: string; currency?: string; exchangeTimezoneName?: string; dataGranularity?: string; regularMarketPrice?: unknown; regularMarketTime?: unknown; previousClose?: unknown; chartPreviousClose?: unknown }
 export function yahooSymbol(i: Instrument): string | null {
+  if (i.market === 'fx') return Object.hasOwn(YAHOO_FX_MACRO, i.symbol) ? YAHOO_FX_MACRO[i.symbol] : null
   if (i.market !== 'us') return null
   if (Object.hasOwn(YAHOO_INDEX, i.symbol)) return YAHOO_INDEX[i.symbol]
   if (/^[A-Z][A-Z0-9-]*$/.test(i.symbol)) return i.symbol
   if (/^[A-Z][A-Z0-9-]*\.[A-Z]{1,3}$/.test(i.symbol)) return i.symbol.replace('.', '-')
   return null
 }
+export function parseYahooQuote(raw: unknown, i: Instrument, symbol: string, now = Date.now()): Quote | null {
+  const meta = (raw as { chart?: { result?: Array<{ meta?: YahooChartMeta }> } })?.chart?.result?.[0]?.meta
+  if (meta?.symbol?.toUpperCase() !== symbol.toUpperCase() || meta.currency !== 'USD' || !YAHOO_ZONES.has(meta.exchangeTimezoneName ?? '')) return null
+  const price = positiveValue(meta.regularMarketPrice)
+  if (price === null) return null
+  const previousClose = positiveValue(meta.previousClose) ?? positiveValue(meta.chartPreviousClose)
+  const asOf = typeof meta.regularMarketTime === 'number' && Number.isFinite(meta.regularMarketTime) ? new Date(meta.regularMarketTime * 1000).toISOString() : null
+  const change = previousClose === null ? null : price - previousClose
+  return { instrument: i, price, previousClose, change, changePercent: change === null ? null : change / previousClose! * 100, source: 'Yahoo Finance', asOf, receivedAt: new Date(now).toISOString(), status: quoteStatus(i, asOf, now) }
+}
 export function parseYahooSeries(raw: unknown, symbol: string, daily: boolean): PricePoint[] {
-  const result = (raw as { chart?: { result?: Array<{ meta?: { symbol?: string; currency?: string; exchangeTimezoneName?: string; dataGranularity?: string }; timestamp?: unknown[]; indicators?: { quote?: Array<{ close?: unknown[] }> } }> } })?.chart?.result?.[0]
-  if (result?.meta?.symbol?.toUpperCase() !== symbol.toUpperCase() || result.meta.currency !== 'USD' || result.meta.exchangeTimezoneName !== 'America/New_York' || result.meta.dataGranularity !== (daily ? '1d' : '5m')) return []
+  const result = (raw as { chart?: { result?: Array<{ meta?: YahooChartMeta; timestamp?: unknown[]; indicators?: { quote?: Array<{ close?: unknown[] }> } }> } })?.chart?.result?.[0]
+  if (result?.meta?.symbol?.toUpperCase() !== symbol.toUpperCase() || result.meta.currency !== 'USD' || !YAHOO_ZONES.has(result.meta.exchangeTimezoneName ?? '') || result.meta.dataGranularity !== (daily ? '1d' : '5m')) return []
   const times = result.timestamp, prices = result.indicators?.quote?.[0]?.close
   if (!Array.isArray(times) || !Array.isArray(prices)) return []
   let missing = false
@@ -281,14 +307,53 @@ export class PublicMarketProvider implements MarketProvider {
   async quotes(instruments: Instrument[], signal: AbortSignal): Promise<Quote[]> {
     if (!instruments.length) return []
     const market = instruments[0].market
-    if (market === 'gold' || market === 'fx') {
-      const codes = market === 'gold'
-        ? [...instruments.map(i => i.symbol === 'XAU' ? 'hf_XAU' : 'gds_AU9999'), 'fx_susdcnh']
-        : instruments.map(i => i.symbol === 'USDCNH' ? 'fx_susdcnh' : 'fx_susdcny')
+    if (market === 'gold') {
+      const codes = [...instruments.map(i => i.symbol === 'XAU' ? 'hf_XAU' : 'gds_AU9999'), 'fx_susdcnh']
       const body = await this.text(`https://hq.sinajs.cn/list=${codes.join(',')}`, signal)
       const fx = parseSinaFxRate(body, 'USDCNH')
       if (fx) this.lastUsdCnh = fx
       return parseSina(body, instruments, this.now())
+    }
+    if (market === 'fx') {
+      const cnyFx = instruments.filter(i => i.symbol === 'USDCNH' || i.symbol === 'USDCNY')
+      const macroFx = instruments.filter(i => yahooSymbol(i) !== null)
+      const quotes: Quote[] = []
+      let firstError: unknown
+      if (cnyFx.length) {
+        try {
+          const codes = cnyFx.map(i => i.symbol === 'USDCNH' ? 'fx_susdcnh' : 'fx_susdcny')
+          const body = await this.text(`https://hq.sinajs.cn/list=${codes.join(',')}`, signal)
+          const fx = parseSinaFxRate(body, 'USDCNH')
+          if (fx) this.lastUsdCnh = fx
+          quotes.push(...parseSina(body, cnyFx, this.now()))
+        } catch (error) {
+          if (signal.aborted || !macroFx.length) throw error
+          firstError ??= error
+        }
+      }
+      if (macroFx.length) {
+        const settled = await Promise.allSettled(macroFx.map(async i => {
+          const symbol = yahooSymbol(i)!
+          try {
+            const raw = await this.text(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1d&interval=5m`, signal)
+            const q = parseYahooQuote(JSON.parse(raw), i, symbol, this.now())
+            if (q) return q
+            throw new Error('Yahoo 行情返回为空')
+          } catch (error) {
+            if (signal.aborted || i.symbol !== 'DXY') throw error
+            const body = await this.text('https://hq.sinajs.cn/list=DINIW', signal)
+            const q = parseSinaDxy(body, i, this.now())
+            if (q) return q
+            throw error
+          }
+        }))
+        for (const res of settled) {
+          if (res.status === 'fulfilled') quotes.push(res.value)
+          else firstError ??= res.reason
+        }
+      }
+      if (!quotes.length && firstError) throw firstError
+      return quotes
     }
     const query = instruments.map(tencentCode).join(',')
     const body = await this.text(`https://qt.gtimg.cn/q=${query}`, signal)
@@ -300,7 +365,12 @@ export class PublicMarketProvider implements MarketProvider {
       if (i.symbol !== 'XAU') return []
       return parseGoldSeries(await this.text('https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_data=/GlobalFuturesService.getGlobalFuturesMinLine?symbol=XAU&type=1', signal)).filter(p => p.time <= this.now())
     }
-    if (i.market === 'fx') return []
+    if (i.market === 'fx') {
+      const symbol = yahooSymbol(i)
+      if (!symbol) return []
+      const raw = await this.text(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1d&interval=5m`, signal)
+      return parseYahooSeries(JSON.parse(raw), symbol, false).filter(p => p.time <= this.now())
+    }
     const method = i.market === 'us' ? 'UsMinute' : i.market === 'hk' ? 'hkMinute' : 'minute'
     const text = await this.text(`https://web.ifzq.gtimg.cn/appstock/app/${method}/query?code=${tencentCode(i)}`, signal)
     return parseTencentSeries(JSON.parse(text), i).filter(p => p.time <= this.now())
@@ -388,6 +458,15 @@ export class PublicMarketProvider implements MarketProvider {
       note: `日线前复权收盘价（Yahoo 不可用时自动回退）；当日数据可能未收盘${partial ? '；更早数据暂未获取' : ''}`,
     }
   }
+  private async loadYahooHistory(symbol: string, range: Exclude<ChartRange, '1d'>, zone: string, note: string, signal: AbortSignal): Promise<HistoricalSeries | null> {
+    const period = range === '5d' ? '5d' : range === '1m' ? '1mo' : range === '6m' ? '6mo' : range === 'ytd' ? 'ytd' : range === '5y' ? '5y' : '1y'
+    const daily = range !== '5d'
+    const query = range === 'max' ? `period1=-2208988800&period2=${Math.ceil(this.now() / 1000) + 86400}&interval=1d` : `range=${period}&interval=${daily ? '1d' : '5m'}`
+    const raw = await this.text(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?${query}`, signal, undefined, range === 'max' ? 5_000_000 : 2_000_000)
+    const parsed = parseYahooSeries(JSON.parse(raw), symbol, daily)
+    const points = daily ? selectDailyRange(parsed, range, zone, this.now()) : parsed.filter(p => p.time <= this.now())
+    return points.length ? { points, source: 'Yahoo Finance', granularity: daily ? 'daily' : 'five-minute', note: daily ? note : '最近 5 个交易日 · 5 分钟采样' } : null
+  }
   async history(i: Instrument, range: Exclude<ChartRange, '1d'>, signal: AbortSignal): Promise<HistoricalSeries> {
     if (i.market === 'cn' || i.market === 'hk') {
       if (range === '5d') {
@@ -421,13 +500,8 @@ export class PublicMarketProvider implements MarketProvider {
       let yahooError: unknown
       if (symbol) {
         try {
-          const period = range === '5d' ? '5d' : range === '1m' ? '1mo' : range === '6m' ? '6mo' : range === 'ytd' ? 'ytd' : range === '5y' ? '5y' : '1y'
-          const daily = range !== '5d'
-          const query = range === 'max' ? `period1=-2208988800&period2=${Math.ceil(this.now() / 1000) + 86400}&interval=1d` : `range=${period}&interval=${daily ? '1d' : '5m'}`
-          const raw = await this.text(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?${query}`, signal, undefined, range === 'max' ? 5_000_000 : 2_000_000)
-          const parsed = parseYahooSeries(JSON.parse(raw), symbol, daily)
-          const points = daily ? selectDailyRange(parsed, range, 'America/New_York', this.now()) : parsed.filter(p => p.time <= this.now())
-          if (points.length) return { points, source: 'Yahoo Finance', granularity: daily ? 'daily' : 'five-minute', note: daily ? '日线 close · 复权口径以来源为准；当日数据可能未收盘' : '最近 5 个交易日 · 5 分钟采样' }
+          const res = await this.loadYahooHistory(symbol, range, 'America/New_York', '日线 close · 复权口径以来源为准；当日数据可能未收盘', signal)
+          if (res) return res
         } catch (error) {
           yahooError = error
           if (signal.aborted) throw error
@@ -439,6 +513,12 @@ export class PublicMarketProvider implements MarketProvider {
       throw new Error('该美股代码暂不支持历史走势')
     }
     if (i.market === 'fx') {
+      const symbol = yahooSymbol(i)
+      if (symbol) {
+        const zone = i.symbol === 'US10Y' ? 'America/Chicago' : 'America/New_York'
+        const res = await this.loadYahooHistory(symbol, range, zone, '日线 close；当日数据可能未收盘', signal)
+        return res ?? { points: [], source: 'Yahoo Finance', granularity: range === '5d' ? 'five-minute' : 'daily', note: '该时间范围暂无可用数据' }
+      }
       try {
         const points = await this.loadFxDaily(i.symbol, range, signal)
         if (points.length) return { points: selectDailyRange(points, range, 'Asia/Shanghai', this.now()), source: '新浪财经外汇', granularity: 'daily', note: '日线收盘价；汇率 24 小时交易' }

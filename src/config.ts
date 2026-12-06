@@ -7,6 +7,8 @@ export const GOLD: Instrument[] = [
 export const FX: Instrument[] = [
   { id: 'fx:USDCNH', market: 'fx', symbol: 'USDCNH', name: '美元兑离岸人民币', currency: 'CNY', unit: '美元' },
   { id: 'fx:USDCNY', market: 'fx', symbol: 'USDCNY', name: '美元兑在岸人民币', currency: 'CNY', unit: '美元' },
+  { id: 'fx:DXY', market: 'fx', symbol: 'DXY', name: '美元指数', currency: 'USD', unit: '点' },
+  { id: 'fx:US10Y', market: 'fx', symbol: 'US10Y', name: '10年期美债收益率', currency: 'USD', unit: '%' },
 ]
 export const HK_INDICES: Record<string, string> = { HSI: '恒生指数', HSTECH: '恒生科技指数', HSCEI: '国企指数' }
 export function instrumentFor(market: Market, raw: string): Instrument {
@@ -19,9 +21,10 @@ export function instrumentFor(market: Market, raw: string): Instrument {
     return { ...gold }
   }
   if (market === 'fx') {
-    const code = value.toUpperCase().replace('/', '')
+    const rawCode = value.toUpperCase().replace('/', '')
+    const code = rawCode === 'DX-Y.NYB' ? 'DXY' : rawCode === '^TNX' || rawCode === 'TNX' ? 'US10Y' : rawCode
     const fx = FX.find(i => i.symbol === code)
-    if (!fx) throw new Error('汇率支持 USDCNH（离岸人民币）或 USDCNY（在岸人民币）')
+    if (!fx) throw new Error('汇率与宏观支持 USDCNH、USDCNY、DXY（美元指数）或 US10Y（10年期美债）')
     return { ...fx }
   }
   if (market === 'hk') {

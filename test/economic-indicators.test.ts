@@ -39,6 +39,12 @@ test('economic sources fail independently, share concurrent work and only retry 
   let cpiAvailable = false
   const fetcher: typeof fetch = async url => {
     requests++
+    if (String(url).includes('stats.gov.cn')) {
+      return new Response(`<rss><channel>
+        <item><title>2026年10月中国采购经理指数运行情况</title><description>制造业采购经理指数（PMI）为50.1%</description></item>
+        <item><title>2026年10月份居民消费价格同比上涨0.3%</title><description></description></item>
+      </channel></rss>`)
+    }
     if (String(url).includes('CES0000000001')) {
       requestedIds.push('payroll')
       return new Response(payload('CES0000000001', [
@@ -54,16 +60,16 @@ test('economic sources fail independently, share concurrent work and only retry 
   const first = feed.load()
   assert.equal(feed.load(), first)
   assert.deepEqual((await first).unavailable, ['cpi'])
-  assert.equal(requests, 2)
+  assert.equal(requests, 3)
   cpiAvailable = true
   const result = await feed.load()
   assert.deepEqual(result.unavailable, [])
-  assert.equal(result.indicators[0].value, 16.5)
-  assert.equal(result.indicators[1].value, null)
-  assert.equal(requests, 3)
+  assert.equal(result.indicators.find(i => i.id === 'payroll')?.value, 16.5)
+  assert.equal(result.indicators.find(i => i.id === 'cpi')?.value, null)
+  assert.equal(requests, 4)
   assert.deepEqual(requestedIds, ['payroll', 'cpi', 'cpi'])
   await feed.load()
-  assert.equal(requests, 3)
+  assert.equal(requests, 4)
 })
 
 test('economic data reject errors, mismatched series and duplicate months', () => {
@@ -71,4 +77,52 @@ test('economic data reject errors, mismatched series and duplicate months', () =
   assert.throws(() => parseBlsIndicator(payload('CES0000000001', []), 'cpi', fetched))
   const row = { year: '2026', period: 'M10', value: '100' }
   assert.throws(() => parseBlsIndicator(payload('CUUR0000SA0', [row, row]), 'cpi', fetched), /重复/)
+})
+
+
+test('EconomicIndicatorsFeed extracts CN PMI & CPI once per NBS RSS refresh alongside US BLS and marks missing items unavailable', async () => {
+  let nbsCalls = 0
+  let includeCpi = true
+  const makeRss = (withCpi: boolean) => `<?xml version="1.0" encoding="utf-8"?><rss><channel>
+    <item><title><![CDATA[2026年11月中国采购经理指数运行情况]]></title><link>https://www.stats.gov.cn/sj/zxfb/202611/t_pmi.html</link><description><![CDATA[2026年11月份，制造业采购经理指数（PMI）为49.4%，比上月下降0.4个百分点。]]></description></item>
+    <item><title><![CDATA[2026年10月中国采购经理指数运行情况]]></title><link>https://www.stats.gov.cn/sj/zxfb/202610/t_pmi.html</link><description><![CDATA[2026年10月份，制造业采购经理指数（PMI）为49.8%。]]></description></item>
+    ${withCpi ? `
+    <item><title><![CDATA[2026年10月份居民消费价格同比上涨0.7%]]></title><link>https://www.stats.gov.cn/sj/zxfb/202611/t_cpi.html</link><description></description></item>
+    <item><title><![CDATA[2025年7月份居民消费价格同比持平]]></title><link>https://www.stats.gov.cn/sj/zxfb/202508/t_cpi.html</link><description></description></item>
+    <item><title><![CDATA[2025年6月份居民消费价格同比下降0.1%]]></title><link>https://www.stats.gov.cn/sj/zxfb/202507/t_cpi.html</link><description></description></item>
+    <item><title><![CDATA[2024年7月份居民消费价格上涨0.5%]]></title><link>https://www.stats.gov.cn/sj/zxfb/202408/t_cpi.html</link><description></description></item>` : ''}
+  </channel></rss>`
+  let now = Date.parse('2026-12-06T00:00:00Z')
+  const feed = new EconomicIndicatorsFeed(new AbortController().signal, async input => {
+    const url = String(input)
+    if (url.includes('stats.gov.cn')) { nbsCalls++; return new Response(makeRss(includeCpi)) }
+    return new Response('down', { status: 503 })
+  }, () => now)
+
+  const first = await feed.load()
+  assert.equal(nbsCalls, 1, 'cn_pmi and cn_cpi share a single NBS RSS fetch per refresh')
+  assert.deepEqual(first.unavailable, ['payroll', 'cpi'])
+  const pmi = first.indicators.find(i => i.id === 'cn_pmi')!
+  const cpi = first.indicators.find(i => i.id === 'cn_cpi')!
+  assert.equal(pmi.period, '2026-11')
+  assert.equal(pmi.value, 49.4)
+  assert.equal(pmi.previous, 49.8)
+  assert.equal(pmi.sourceUrl, 'https://www.stats.gov.cn/sj/zxfb/202611/t_pmi.html')
+  assert.equal(cpi.period, '2026-10')
+  assert.equal(cpi.value, 0.7)
+  assert.equal(cpi.previous, 0)
+  assert.deepEqual(cpi.history.map(h => [h.period, h.value]), [
+    ['2024-07', 0.5],
+    ['2025-06', -0.1],
+    ['2025-07', 0],
+    ['2026-10', 0.7],
+  ])
+
+  now += 4 * 3_600_000 + 1000
+  includeCpi = false
+  const partial = await feed.load()
+  assert.equal(nbsCalls, 2)
+  assert.deepEqual(partial.unavailable, ['cn_cpi', 'payroll', 'cpi'])
+  assert.equal(partial.indicators.length, 1)
+  assert.equal(partial.indicators[0].id, 'cn_pmi')
 })

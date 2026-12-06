@@ -424,3 +424,22 @@ test('preview parser tolerates prose around JSON, deduplicates indicator preview
   mode = 'bad'
   await assert.rejects(previewer.previewIndicator({ ...indicator, value: 19 }), /事件摘要生成失败：模型返回格式无效/)
 })
+
+test('previewIndicator supports China PMI and CPI targeting cnStocks and gold', async () => {
+  const previewer = new MarketEventPreviewer(new MarketEventFeed(new AbortController().signal), new AbortController().signal)
+  const prompts: string[] = []
+  previewer.setLlm({
+    listProviders: () => [{ id: 'test', name: 'Test' }],
+    listModels: async () => [{ id: 'model', name: 'Model' }],
+    async *stream({ messages }) {
+      prompts.push(JSON.stringify(messages))
+      yield { type: 'text-delta', text: '{"summary":"PMI 位于荣枯线下方。","outlook":"关注政策动向。","impacts":{"gold":{"direction":"uncertain","reason":"缺乏预期"},"cnStocks":{"direction":"negative","reason":"景气偏弱"}}}' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  })
+  const cnPmi = { id: 'cn_pmi' as const, period: '2026-11', value: 49.4, previous: 49.8, history: [{ period: '2026-10', value: 49.8 }, { period: '2026-11', value: 49.4 }], fetchedAt: '2026-12-01T00:00:00Z' }
+  const res = await previewer.previewIndicator(cnPmi)
+  assert.equal(res.impacts?.cnStocks?.direction, 'negative')
+  assert.equal(res.coverage, '基于中国国家统计局已获取数据，不含市场预期')
+  assert.match(prompts[0], /中国国家统计局/)
+})

@@ -3,9 +3,9 @@ import { RadarController } from './controller.ts'
 import { exportConfig, FX, GOLD, validateConfig } from './config.ts'
 import { PriceChart } from './chart.tsx'
 import { insertSnapshot } from './draft.ts'
-import { computeHoldingMetrics, formatPercent, formatPrice, formatQuoteTime, quoteStatusText, quoteTooltip, snapshotText, STATUS_LABEL } from './snapshot.ts'
+import { computeHoldingMetrics, displayZone, formatPercent, formatPrice, formatQuoteTime, quoteStatusText, quoteTooltip, snapshotText, STATUS_LABEL } from './snapshot.ts'
 import type { InputActions, ClientContext } from './host-types.ts'
-import type { AlertKind, ChartRange, EconomicIndicator, EconomicIndicatorsResult, Instrument, Market, MarketEvent, MarketEventPreview, MarketEventSource, MarketEventsResult, MarketImpact, PriceSeries, Quote, RadarApi, RadarConfig } from './types.ts'
+import type { AlertKind, ChartRange, EconomicIndicator, EconomicIndicatorId, EconomicIndicatorsResult, Instrument, Market, MarketEvent, MarketEventPreview, MarketEventSource, MarketEventsResult, MarketImpact, PriceSeries, Quote, RadarApi, RadarConfig } from './types.ts'
 import styles from './styles.css'
 
 export const name = 'dsh-market-radar-client'
@@ -95,10 +95,11 @@ function AddInstrument({ radar, done }: { radar: RadarController; done: () => vo
     <form onSubmit={e => { void find(e) }}>
       <label>市场<select value={market} onChange={e => { query.current++; setFinding(false); setMarket(e.target.value as Market); setCandidates([]); setSymbol(''); setError('') }}>{Object.entries(MARKET_LABEL).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
       <label>代码{market === 'gold' || market === 'fx'
-        ? <select value={symbol} onChange={e => { query.current++; setFinding(false); setSymbol(e.target.value); setCandidates([]); setError('') }}><option value="">{market === 'gold' ? '请选择黄金报价' : '请选择汇率报价'}</option>{(market === 'gold' ? GOLD : FX).map(i => <option key={i.id} value={i.symbol}>{i.name} · {i.symbol}</option>)}</select>
+        ? <select value={symbol} onChange={e => { query.current++; setFinding(false); setSymbol(e.target.value); setCandidates([]); setError('') }}><option value="">{market === 'gold' ? '请选择黄金报价' : '请选择汇率或宏观报价'}</option>{(market === 'gold' ? GOLD : FX).map(i => <option key={i.id} value={i.symbol}>{i.name} · {i.symbol}</option>)}</select>
         : <input autoFocus value={symbol} placeholder={market === 'cn' ? '600519 / sh600519 / 000001' : market === 'hk' ? '00700 / 700 / HSI / HSTECH' : 'AAPL / VOO / BRK.B / .INX'} maxLength={20} onChange={e => { query.current++; setFinding(false); setSymbol(e.target.value); setCandidates([]); setError('') }}/>}</label>
       {market === 'cn' && <p className="mr-muted">六位代码可查询候选；上证指数与平安银行均为 000001，请核对交易所。</p>}
       {market === 'hk' && <p className="mr-muted">港股支持 5 位数字代码（如 00700、700）及恒生指数 HSI、HSTECH、HSCEI。</p>}
+      {market === 'fx' && <p className="mr-muted">支持人民币汇率（USDCNH / USDCNY）、美元指数（DXY）及 10 年期美债收益率（US10Y）。</p>}
       <button className="mr-button mr-primary" disabled={!symbol.trim() || finding || !state.connected}>{finding ? '正在查找…' : '查找标的'}</button>
     </form>
     {error && <p className="mr-error" role="alert">{error}</p>}
@@ -168,7 +169,7 @@ function Settings({ radar }: { radar: RadarController }) {
     }}/>
     {pending && <div className="mr-import-preview"><strong>确认替换当前配置</strong><p>{pending.instruments.length} 个自选 · {pending.alerts.length} 条提醒。保留当前隐藏状态。</p><div className="mr-button-row"><button className="mr-button" onClick={() => setPending(null)}>取消</button><button className="mr-button mr-primary" disabled={state.busy} onClick={() => { void radar.save(c => { Object.assign(c, pending, { revision: c.revision, hidden: c.hidden }) }).then(() => { setPending(null); radar.notify('配置已导入'); void radar.refresh() }).catch(() => {}) }}>确认导入</button></div></div>}
     {error && <p className="mr-error" role="alert">{error}</p>}
-    <div className="mr-source-note"><h3>数据与运行</h3><p>A 股、港股与美股报价来自腾讯财经，黄金与汇率来自新浪财经；美股走势主源为 Yahoo Finance，不可用时自动回退腾讯财经；黄金与外汇日线还可能来自上海黄金交易所。免费数据可能存在延迟或暂时不可用。</p><p>监测在 DSH 运行且电脑保持唤醒时进行。自选、持仓和提醒保存在本机当前 profile。</p><p>使用常规交易时段判断休市，美股同时区分盘前与盘后提示；节假日及临时休市可能显示为“报价已延迟”。</p></div>
+    <div className="mr-source-note"><h3>数据与运行</h3><p>A 股、港股与美股报价来自腾讯财经，黄金与人民币汇率来自新浪财经；美股走势与美元指数（DXY）/10年期美债收益率（US10Y）主源为 Yahoo Finance（DXY 不可用时自动回退新浪财经），美股日线不可用时自动回退腾讯财经；黄金日线还可能来自上海黄金交易所。免费数据可能存在延迟或暂时不可用。</p><p>监测在 DSH 运行且电脑保持唤醒时进行。自选、持仓和提醒保存在本机当前 profile。</p><p>使用常规交易时段判断休市，美股同时区分盘前与盘后提示；节假日及临时休市可能显示为“报价已延迟”。</p></div>
   </section>
 }
 const EVENT_SOURCE_LABEL = { fed: '美联储', bls: '美国劳工统计局', nyfed: '纽约联储日历', nbs: '国家统计局' }
@@ -294,7 +295,18 @@ function MarketEventsDisclosure({ market, load, preview }: { market: Market; loa
   </details>
 }
 
-const ECONOMIC_LABEL = { payroll: '美国非农就业变化', cpi: '美国 CPI 同比' }
+const ECONOMIC_LABEL: Record<EconomicIndicatorId, string> = {
+  cn_pmi: '中国制造业 PMI',
+  cn_cpi: '中国 CPI 同比',
+  payroll: '美国非农就业变化',
+  cpi: '美国 CPI 同比',
+}
+const ECONOMIC_NOTE: Record<EconomicIndicatorId, string> = {
+  cn_pmi: '高于 50% 为制造业扩张，低于 50% 为收缩',
+  cn_cpi: '全国居民消费价格总水平同比变动',
+  payroll: '季调后月度变化，前值可能修订',
+  cpi: '未季调指数计算，同比基期缺失时显示暂无',
+}
 function EconomicCard({ indicator, preview }: { indicator: EconomicIndicator; preview: RadarApi['economicIndicatorPreview'] }) {
   const [analysis, setAnalysis] = useState<MarketEventPreview | null>(null)
   const [loading, setLoading] = useState(false)
@@ -309,24 +321,30 @@ function EconomicCard({ indicator, preview }: { indicator: EconomicIndicator; pr
     catch (e) { if (mounted.current) setError(e instanceof Error ? e.message : '解读暂不可用') }
     finally { if (mounted.current) setLoading(false) }
   }
+  const cn = indicator.id === 'cn_pmi' || indicator.id === 'cn_cpi'
+  const pmi = indicator.id === 'cn_pmi'
+  const base = pmi ? 50 : 0
   const unit = indicator.id === 'payroll' ? '万人' : '%'
-  const number = (value: number | null) => value === null ? '暂无' : `${value > 0 ? '+' : ''}${value.toFixed(1)}`
-  const max = Math.max(1, ...indicator.history.map(point => Math.abs(point.value ?? 0)))
-  const source = indicator.id === 'payroll' ? 'https://www.bls.gov/ces/' : 'https://www.bls.gov/cpi/'
+  const number = (value: number | null) => value === null ? '暂无' : `${!pmi && value > 0 ? '+' : ''}${value.toFixed(1)}`
+  const max = Math.max(pmi ? 2 : 1, ...indicator.history.map(point => Math.abs((point.value ?? base) - base)))
+  const source = indicator.sourceUrl ?? (cn ? 'https://www.stats.gov.cn/sj/zxfb/' : indicator.id === 'payroll' ? 'https://www.bls.gov/ces/' : 'https://www.bls.gov/cpi/')
   return <article className={`mr-economic-card${analysis ? ' mr-economic-card-expanded' : ''}`}>
     <div className="mr-economic-heading"><strong>{ECONOMIC_LABEL[indicator.id]}</strong><span>{indicator.period}</span></div>
     <div className="mr-economic-body"><div><strong className="mr-economic-value">{number(indicator.value)}</strong>{indicator.value !== null && <span className="mr-economic-unit">{unit}</span>}<p>前值 {number(indicator.previous)}{indicator.previous !== null && unit}</p></div>
-      <div className="mr-economic-chart" role="img" aria-label={`最近八个月：${indicator.history.map(point => `${point.period} ${number(point.value)}${point.value === null ? '' : unit}`).join('，')}`}>
-        {indicator.history.map(point => <span className="mr-economic-column" key={point.period} title={`${point.period} ${number(point.value)}${point.value === null ? '' : unit}`}>
-          {point.value !== null && <i style={{ height: `${Math.max(2, Math.abs(point.value) / max * 19)}px`, bottom: point.value >= 0 ? '50%' : undefined, top: point.value < 0 ? '50%' : undefined }}/>}</span>)}
+      <div className="mr-economic-chart" role="img" aria-label={`近${indicator.history.length}个月：${indicator.history.map(point => `${point.period} ${number(point.value)}${point.value === null ? '' : unit}`).join('，')}`}>
+        {indicator.history.map(point => {
+          const delta = point.value === null ? null : point.value - base
+          return <span className="mr-economic-column" key={point.period} title={`${point.period} ${number(point.value)}${point.value === null ? '' : unit}`}>
+            {delta !== null && <i style={{ height: `${Math.max(2, Math.abs(delta) / max * 19)}px`, bottom: delta >= 0 ? '50%' : undefined, top: delta < 0 ? '50%' : undefined }}/>}</span>
+        })}
       </div>
     </div>
-    <p className="mr-economic-note">{indicator.id === 'payroll' ? '季调后月度变化，前值可能修订' : '未季调指数计算，同比基期缺失时显示暂无'}</p>
-    <a href={source} target="_blank" rel="noopener noreferrer">美国劳工统计局 ↗</a>
+    <p className="mr-economic-note">{ECONOMIC_NOTE[indicator.id]}</p>
+    <a href={source} target="_blank" rel="noopener noreferrer">{cn ? '中国国家统计局 ↗' : '美国劳工统计局 ↗'}</a>
     <button className="mr-text-button mr-economic-analysis" type="button" disabled={indicator.value === null || loading} aria-expanded={!!analysis} onClick={() => { void toggleAnalysis() }}>{loading ? '正在生成 AI 解读…' : analysis ? '收起 AI 解读' : '生成 AI 解读'}</button>
     {indicator.value === null && <p className="mr-economic-note">当前数据不足，暂无法生成判断。</p>}
     {error && <p className="mr-error" role="alert">{error} <button className="mr-text-button" onClick={() => { void toggleAnalysis() }}>重试</button></p>}
-    {analysis && <AnalysisPreview value={analysis} title="数据摘要" stockMarket="us"/>}
+    {analysis && <AnalysisPreview value={analysis} title="数据摘要" stockMarket={cn ? 'cn' : 'us'}/>}
   </article>
 }
 
@@ -352,7 +370,7 @@ function EconomicIndicators({ load, preview }: { load: RadarApi['economicIndicat
       <p className="mr-economic-note">点击生成后将数据发送给 DSH 可用模型，可能产生模型用量。</p>
       {!result && !failed && <p className="mr-muted" role="status">正在读取经济数据…</p>}
       {result && <div className="mr-economic-grid">{result.indicators.map(indicator => <EconomicCard key={`${indicator.id}:${indicator.fetchedAt}`} indicator={indicator} preview={preview}/>)}</div>}
-      {(failed || !!result?.unavailable.length) && <p className="mr-muted" role="status">{failed ? '经济数据暂时不可用' : `${result!.unavailable.map(id => ECONOMIC_LABEL[id]).join('、')}暂时不可用`} <button className="mr-text-button" onClick={() => setAttempt(value => value + 1)}>重试</button></p>}
+      {(failed || !!result?.unavailable.length) && <p className="mr-muted" role="status">{failed ? '经济数据暂时不可用' : `${result!.unavailable.map(id => ECONOMIC_LABEL[id]).join('、')}暂时不可用`} <button className="mr-text-button" onClick={() => setAttempt(value => value + 1)}>重试</button>{result?.unavailable.some(id => id === 'cn_pmi' || id === 'cn_cpi') && <> · <a href="https://www.stats.gov.cn/sj/zxfb/" target="_blank" rel="noopener noreferrer">查看国家统计局数据发布 ↗</a></>}</p>}
       {fetchedLabel && <p className="mr-economic-updated">数据获取于 {fetchedLabel}（北京时间）</p>}
     </div>}
   </details>
@@ -449,7 +467,7 @@ function InstrumentDetail({ radar, instrument, onBack, onRules }: { radar: Radar
     <div className="mr-detail-status"><span className={`mr-status mr-status-${quote?.status ?? 'unknown'}`}>{quote ? quoteStatusText(quote) : '等待报价'}</span>{quote?.asOf && <span>{formatQuoteTime(displayInstrument, quote.asOf) ?? '时间未知'}</span>}</div>
     {spread && <div className="mr-spread-card"><strong>沪金内外盘价差：{spread.spreadPerGram >= 0 ? '+' : ''}{spread.spreadPerGram.toFixed(2)} 元/克（{formatPercent(spread.spreadPercent)}）</strong><span>伦敦金按 USD/CNH {spread.usdCnh.toFixed(4)} 折合 {spread.xauCnyPerGram.toFixed(2)} 元/克（参考金交所 1 盎司 = 31.1035 克）</span></div>}
     {state.snapshot.errors?.[instrument.id] && <p className="mr-error">{state.snapshot.errors[instrument.id]}</p>}
-    <div className="mr-chart-title"><h4>价格走势</h4><span>{instrument.market === 'us' ? '纽约时间' : '北京时间'}</span></div>
+    <div className="mr-chart-title"><h4>价格走势</h4><span>{displayZone(displayInstrument) === 'America/New_York' ? '纽约时间' : '北京时间'}</span></div>
     <div className="mr-chart-ranges" role="group" aria-label="走势时间范围">{([['1d', '1天'], ['5d', '5天'], ['1m', '1月'], ['6m', '半年'], ['ytd', 'YTD'], ['1y', '1年'], ['5y', '5年'], ['max', 'Max']] as const).map(([value, label]) => <button key={value} type="button" title={value === 'ytd' ? '年初至今' : value === 'max' ? '当前接口及请求上限内的历史' : undefined} className={range === value ? 'mr-selected' : ''} aria-pressed={range === value} onClick={() => setRange(value)}>{label}</button>)}</div>
     {series?.instrumentId === instrument.id && series.range === range ? <PriceChart key={`${instrument.id}:${range}`} series={series} instrument={displayInstrument}/> : <div className="mr-chart-empty">{error || '正在读取走势…'}</div>}
     <HoldingDetails radar={radar} instrument={instrument} quote={quote} hideHoldings={state.snapshot.config.hideHoldings}/>

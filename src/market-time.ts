@@ -31,10 +31,11 @@ export function usSession(now: number): MarketSession {
 /** Recurring hours only. Weekday holiday/early-close uncertainty is kept visible as delayed. */
 export function scheduledClosed(instrument: Instrument, now: number): boolean {
   if (instrument.market === 'us') return usSession(now) !== 'regular'
-  const zone = instrument.market === 'fx' || instrument.symbol === 'XAU' ? 'America/New_York' : 'Asia/Shanghai'
+  const zone = instrument.symbol === 'US10Y' ? 'America/Chicago' : instrument.market === 'fx' || instrument.symbol === 'XAU' ? 'America/New_York' : 'Asia/Shanghai'
   const p = zonedParts(now, zone)
   const weekday = new Date(Date.UTC(p.year, p.month - 1, p.day)).getUTCDay()
   const minute = p.hour * 60 + p.minute
+  if (instrument.symbol === 'US10Y') return weekday === 0 || weekday === 6 || minute < 440 || minute >= 840
   if (instrument.market === 'fx') return weekday === 6 || (weekday === 0 && minute < 1020) || (weekday === 5 && minute >= 1020)
   if (instrument.market === 'hk') return weekday === 0 || weekday === 6 || minute < 570 || (minute >= 720 && minute < 780) || minute >= 960
   if (instrument.market === 'cn') return weekday === 0 || weekday === 6 || minute < 570 || (minute >= 690 && minute < 780) || minute >= 900
