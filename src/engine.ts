@@ -10,6 +10,21 @@ import { computeGoldSpread } from './snapshot.ts'
 import type { ConfigStore } from './storage.ts'
 import type { ChartRange, EconomicIndicatorId, Instrument, Market, PricePoint, PriceSeries, Quote, RadarConfig, RadarSnapshot, SourceDiagnostic } from './types.ts'
 
+function mergeSavedInstrument(base: Instrument, saved?: Instrument): Instrument {
+  const next: Instrument = { ...base }
+  if (saved?.costPrice !== undefined) next.costPrice = saved.costPrice
+  else delete next.costPrice
+  if (saved?.shares !== undefined) next.shares = saved.shares
+  else delete next.shares
+  if (saved?.groupId !== undefined) next.groupId = saved.groupId
+  else delete next.groupId
+  return next
+}
+function intradayMeta(i: Instrument): { source: string; granularity: PriceSeries['granularity'] } {
+  if (i.market === 'gold') return { source: '新浪财经', granularity: 'minute' }
+  if (i.market === 'fx') return { source: 'Yahoo Finance', granularity: 'five-minute' }
+  return { source: '腾讯财经', granularity: 'minute' }
+}
 export class RadarEngine {
   private state: RadarSnapshot = { config: defaultConfig(), quotes: {}, alerts: [], alertsRevision: 0, alertsEpoch: randomUUID(), errors: {}, updatedAt: new Date(0).toISOString() }
   private alertEngine = new AlertEngine()
@@ -110,18 +125,12 @@ export class RadarEngine {
       this.state.quotes = Object.fromEntries(Object.entries(this.state.quotes).filter(([id]) => ids.has(id)))
       for (const inst of next.instruments) {
         const existing = this.state.quotes[inst.id]
-        if (existing) {
-          const updatedInst = { ...existing.instrument }
-          if (inst.costPrice !== undefined) updatedInst.costPrice = inst.costPrice
-          else delete updatedInst.costPrice
-          if (inst.shares !== undefined) updatedInst.shares = inst.shares
-          else delete updatedInst.shares
-          this.state.quotes[inst.id] = { ...existing, instrument: updatedInst }
-        }
+        if (existing) this.state.quotes[inst.id] = { ...existing, instrument: mergeSavedInstrument(existing.instrument, inst) }
       }
       this.state.errors = Object.fromEntries(Object.entries(this.state.errors ?? {}).filter(([id]) => ids.has(id)))
       for (const id of this.samples.keys()) if (!ids.has(id)) this.samples.delete(id)
-      for (const [key, value] of this.history) if (!ids.has(value.series.instrumentId)) this.history.delete(key)
+      const benchIds = new Set(BENCHMARK_INSTRUMENTS.map(b => b.id))
+      for (const [key, value] of this.history) if (!ids.has(value.series.instrumentId) && !benchIds.has(value.series.instrumentId)) this.history.delete(key)
       if (next.hidden && this.state.alerts.length) { this.state.alerts = []; this.state.alertsRevision!++ }
       this.schedule()
       return this.snapshot()
@@ -146,7 +155,7 @@ export class RadarEngine {
       const [fetched] = await this.provider.quotes([target], this.controller.signal)
       if (!fetched) throw new Error('未找到该标的，请核对市场和代码')
       const saved = this.state.config.instruments.find(i => i.id === target.id)
-      quote = saved ? { ...fetched, instrument: { ...fetched.instrument, ...(saved.costPrice !== undefined ? { costPrice: saved.costPrice } : {}), ...(saved.shares !== undefined ? { shares: saved.shares } : {}) } } : fetched
+      quote = saved ? { ...fetched, instrument: mergeSavedInstrument(fetched.instrument, saved) } : fetched
     }
     if (!range) return { quote }
     if (this.state.config.instruments.some(i => i.id === target.id)) {
@@ -154,7 +163,8 @@ export class RadarEngine {
     }
     if (range === '1d') {
       const points = await this.provider.series(quote.instrument, this.controller.signal)
-      return { quote, series: { ...sampledSeries(quote.instrument, points, quote, this.now()), coverage: points.length ? 'provider' : 'sampled', granularity: points.length ? 'minute' : 'sampled' } }
+      const meta = intradayMeta(quote.instrument)
+      return { quote, series: points.length ? { ...sampledSeries(quote.instrument, points, quote, this.now()), coverage: 'provider', source: meta.source, granularity: meta.granularity } : sampledSeries(quote.instrument, points, quote, this.now()) }
     }
     if (!this.provider.history) return { quote }
     const data = await this.provider.history(quote.instrument, range, this.controller.signal)
@@ -232,7 +242,7 @@ export class RadarEngine {
         for (const q of quotes) {
           const saved = current.get(q.instrument.id)
           if (!saved) continue
-          const instrument = { ...q.instrument, ...(saved.costPrice !== undefined ? { costPrice: saved.costPrice } : {}), ...(saved.shares !== undefined ? { shares: saved.shares } : {}) }
+          const instrument = mergeSavedInstrument(q.instrument, saved)
           this.state.quotes[q.instrument.id] = { ...q, instrument }
           delete this.state.errors?.[q.instrument.id]
           if (q.status === 'live' && q.asOf) {
@@ -274,11 +284,12 @@ export class RadarEngine {
       }
     }))
     if (!this.disposed && this.provider.fetchFxRates) {
-      const fx = this.provider.getFxRates?.()
       const hasUsdHold = instruments.some(i => i.currency === 'USD' && (i.costPrice ?? 0) > 0 && (i.shares ?? 0) > 0)
       const hasHkdHold = instruments.some(i => i.currency === 'HKD' && (i.costPrice ?? 0) > 0 && (i.shares ?? 0) > 0)
-      const needUsd = hasUsdHold && !fx?.usdCnh && !this.state.quotes['fx:USDCNH'] && !this.provider.getUsdCnh?.()
-      const needHkd = hasHkdHold && !fx?.hkdCny
+      const hasGold = instruments.some(i => i.market === 'gold')
+      const hasCnyFx = instruments.some(i => i.symbol === 'USDCNH' || i.symbol === 'USDCNY')
+      const needUsd = hasUsdHold && !hasGold && !this.state.quotes['fx:USDCNH']
+      const needHkd = hasHkdHold && !hasGold && !hasCnyFx
       if ((needUsd || needHkd) && this.now() - this.lastFxFetchAt >= 300_000) {
         this.lastFxFetchAt = this.now()
         await this.provider.fetchFxRates(this.controller.signal).catch(() => {})
@@ -292,13 +303,19 @@ export class RadarEngine {
         this.state.alertsRevision!++
         const firedIds = new Set(events.map(e => e.ruleId))
         if (this.state.config.alerts.some(r => firedIds.has(r.id) && r.once && r.enabled)) {
-          this.state.config = {
-            ...this.state.config,
-            revision: this.state.config.revision + 1,
-            alerts: this.state.config.alerts.map(r => firedIds.has(r.id) && r.once ? { ...r, enabled: false } : r),
-          }
-          const persistCopy = structuredClone(this.state.config)
-          this.mutation = this.mutation.then(() => { if (!this.disposed) return this.store.save(persistCopy) }).catch(() => {})
+          const disableRun = this.mutation.then(async () => {
+            if (this.disposed) return
+            if (!this.state.config.alerts.some(r => firedIds.has(r.id) && r.once && r.enabled)) return
+            const nextCfg: RadarConfig = {
+              ...this.state.config,
+              revision: this.state.config.revision + 1,
+              alerts: this.state.config.alerts.map(r => firedIds.has(r.id) && r.once ? { ...r, enabled: false } : r),
+            }
+            await this.store.save(nextCfg)
+            if (!this.disposed) this.state.config = nextCfg
+          })
+          this.mutation = disableRun.catch(() => {})
+          await disableRun.catch(() => {})
         }
       }
       this.state.updatedAt = new Date(this.now()).toISOString()
@@ -334,7 +351,8 @@ export class RadarEngine {
       let series: PriceSeries
       if (range === '1d') {
         const points = await this.provider.series(i, this.controller.signal)
-        series = points.length ? { ...fallback, points, coverage: 'provider', granularity: 'minute', source: this.state.quotes[id]?.source ?? (i.market === 'gold' ? '新浪财经' : '腾讯财经') } : fallback
+        const meta = intradayMeta(i)
+        series = points.length ? { ...fallback, points, coverage: 'provider', source: meta.source, granularity: meta.granularity } : fallback
       } else {
         if (!this.provider.history) throw new Error('数据源暂不支持该时间范围')
         const data = await this.provider.history(i, range, this.controller.signal)

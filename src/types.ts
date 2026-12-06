@@ -91,6 +91,7 @@ export interface EconomicIndicator {
   history: { period: string; value: number | null }[]
   fetchedAt: string
   sourceUrl?: string
+  sourceName?: string
 }
 export interface EconomicIndicatorsResult {
   indicators: EconomicIndicator[]

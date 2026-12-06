@@ -112,13 +112,14 @@ export function briefingPromptText(mode: 'premarket' | 'postmarket', quotes: Quo
   const extra: string[] = []
   if (!options?.hideHoldings && options?.portfolio && options.portfolio.count > 0) {
     const p = options.portfolio
-    extra.push(`- 多币种持仓汇总（${p.baseCurrency}）：总市值 ${formatPrice(p.totalMarketValue)}，累计浮盈 ${p.totalPnl >= 0 ? '+' : ''}${formatPrice(p.totalPnl)}（${formatPercent(p.totalReturnPercent)}），持仓数 ${p.count}${p.skippedCount ? `（缺汇率跳过 ${p.skippedCount}）` : ''}`)
+    extra.push(`- 多币种持仓汇总（${p.baseCurrency}）：总市值 ${formatMoney(p.totalMarketValue)}，累计浮盈 ${p.totalPnl >= 0 ? '+' : ''}${formatMoney(p.totalPnl)}（${formatPercent(p.totalReturnPercent)}），持仓数 ${p.count}${p.skippedCount ? `（缺汇率跳过 ${p.skippedCount}）` : ''}`)
   }
   if (options?.diagnostics?.length) {
     extra.push(`- 数据源状态：${options.diagnostics.map(d => `${MARKET_TEXT[d.market]}=${d.activeSource}${d.consecutiveFailures > 0 ? `(失败${d.consecutiveFailures})` : ''}`).join('，')}`)
   }
-  if (!extra.length) return base
-  return base.replace('\n\n请基于以上快照', `\n${extra.join('\n')}\n\n请结合${mode === 'premarket' ? '盘前准备' : '盘后复盘'}维度说明`)
+  const inserted = extra.length ? `\n${extra.join('\n')}` : ''
+  return base.replace('\n\n请基于以上快照说明', `${inserted}\n\n请结合${mode === 'premarket' ? '盘前准备' : '盘后复盘'}维度说明`)
 }
 export function formatPrice(price: number | undefined): string { return price === undefined ? '—' : price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 }) }
+export function formatMoney(amount: number | undefined): string { return amount === undefined ? '—' : amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }
 export function formatPercent(value: number | null | undefined): string { return value == null ? '—' : `${value >= 0 ? '+' : ''}${value.toFixed(2)}%` }

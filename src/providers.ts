@@ -400,13 +400,16 @@ export class PublicMarketProvider implements MarketProvider {
           quotes.push(...parseSina(body, cnyFx, this.now()))
         } catch (error) {
           const usdcny = cnyFx.find(i => i.symbol === 'USDCNY')
+          let recovered = false
           if (!signal.aborted && usdcny) {
             const fbBody = await this.text('https://qt.gtimg.cn/q=whUSDCNY', signal).catch(() => '')
             const fbQuote = fbBody ? parseTencentUsdcnyFallback(fbBody, usdcny, this.now()) : null
-            if (fbQuote) { quotes.push(fbQuote); if (macroFx.length) firstError ??= error; return quotes }
+            if (fbQuote) { quotes.push(fbQuote); recovered = true; if (cnyFx.length > 1) firstError ??= error }
           }
-          if (signal.aborted || !macroFx.length) throw error
-          firstError ??= error
+          if (!recovered) {
+            if (signal.aborted || !macroFx.length) throw error
+            firstError ??= error
+          }
         }
       }
       if (macroFx.length) {

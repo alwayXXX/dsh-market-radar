@@ -5,7 +5,7 @@ import { closedReason, sourceTime, quoteStatus, scheduledClosed, usSession } fro
 import { parseTencent, parseSina, parseSinaFxRate, parseGoldSeries, parseTencentSeries, PublicMarketProvider, sanitizePoints } from '../src/providers.ts'
 import { AlertEngine } from '../src/alerts.ts'
 import { RadarEngine } from '../src/engine.ts'
-import { computeGoldSpread, computeHoldingMetrics, computePortfolioSummary, formatPrice, formatQuoteTime, quoteStatusText, quoteTooltip, snapshotText } from '../src/snapshot.ts'
+import { briefingPromptText, computeGoldSpread, computeHoldingMetrics, computePortfolioSummary, formatPrice, formatQuoteTime, quoteStatusText, quoteTooltip, snapshotText } from '../src/snapshot.ts'
 import type { AlertRule, Instrument, Quote, RadarConfig } from '../src/types.ts'
 import type { ConfigStore } from '../src/storage.ts'
 
@@ -650,4 +650,56 @@ test('v2 config validates custom groups, carousel bounds, defaultCompare, and mi
   assert.equal(migrated.migratedFrom, 1)
   assert.equal(migrated.config.version, 2)
   assert.deepEqual(migrated.config.groups, [])
+})
+
+test('engine preserves groupId across refresh/save, throttles FX fetch without gold/fx, keeps benchmarks, and cleans briefing copy', async t => {
+  let clock = Date.parse('2026-12-04T15:00:00Z')
+  let fxFetches = 0
+  let historyCalls = 0
+  const hkHold = { ...instrumentFor('hk', '00700'), costPrice: 300, shares: 100, groupId: 'g-1' }
+  const cfg: RadarConfig = {
+    version: 2, revision: 0, instruments: [hkHold], groups: [{ id: 'g-1', name: '港股核心' }],
+    pinned: [hkHold.id], alerts: [], hidden: false, colorMode: 'red-up', defaultCompare: { [hkHold.id]: 'fx:DXY', 'stale:id': 'fx:DXY' },
+  }
+  const validated = validateConfig(JSON.parse(JSON.stringify(cfg)))
+  assert.equal(validated.defaultCompare?.['stale:id'], undefined, 'prunes stale defaultCompare keys')
+  assert.equal(validated.defaultCompare?.[hkHold.id], 'fx:DXY')
+
+  let curCfg = validated
+  const engine = new RadarEngine(
+    { async load() { return { config: curCfg } }, async save(next) { curCfg = structuredClone(next) } },
+    {
+      quotes: async items => items.map(item => quote(350, clock, item)),
+      series: async () => [],
+      history: async () => { historyCalls++; return { points: [{ time: clock - 86_400_000, price: 104 }, { time: clock, price: 105 }], source: 'Yahoo Finance', granularity: 'daily' } },
+      fetchFxRates: async () => { fxFetches++ },
+      getFxRates: () => ({ usdCnh: { rate: 7.2, asOf: null }, hkdCny: { rate: 0.9, asOf: null } }),
+    },
+    () => clock,
+  )
+  t.after(() => engine.dispose())
+
+  const snap1 = await engine.refresh(true)
+  assert.equal(snap1.quotes[hkHold.id].instrument.groupId, 'g-1')
+  assert.equal(fxFetches, 1)
+
+  clock += 60_000
+  await engine.refresh(true)
+  assert.equal(fxFetches, 1, 'throttled within 5 minutes')
+  clock += 300_000
+  await engine.refresh(true)
+  assert.equal(fxFetches, 2, 'refreshes after 5 minutes for HKD holdings')
+
+  await engine.series('fx:DXY', '1m')
+  assert.equal(historyCalls, 1)
+  await engine.save({ ...snap1.config, showSparklines: true })
+  await engine.series('fx:DXY', '1m')
+  assert.equal(historyCalls, 1, 'benchmark history retained across config save')
+
+  const qRes = await engine.queryInstrument('hk', '00700')
+  assert.equal(qRes.quote.instrument.groupId, 'g-1')
+
+  const text = briefingPromptText('premarket', [snap1.quotes[hkHold.id]], { hideHoldings: false, portfolio: computePortfolioSummary(snap1.config.instruments, snap1.quotes, 'CNY', snap1.fxRates) })
+  assert.doesNotMatch(text, /说明说明/)
+  assert.match(text, /总市值 31,500\.00/)
 })

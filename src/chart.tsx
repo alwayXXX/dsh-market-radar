@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { ChartRange, Instrument, PricePoint, PriceSeries } from './types.ts'
 import { displayZone, formatPercent, formatPrice } from './snapshot.ts'
 
@@ -76,6 +76,7 @@ export function Sparkline({ prices }: { prices: number[] }) {
 
 export function PriceChart({ series, instrument, comparison }: { series: PriceSeries; instrument: Instrument; comparison?: { instrument: Instrument; series: PriceSeries } }) {
   const [hover, setHover] = useState<number | null>(null)
+  useEffect(() => { setHover(null) }, [comparison?.instrument.id, series.instrumentId, series.range])
   const primaryPoints = series.points
   const zone = displayZone(instrument)
   const cmp = useMemo(() => {

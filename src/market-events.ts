@@ -34,14 +34,16 @@ const ALLOWED_FEEDS: Record<string, RegExp[]> = {
     /^\/sj\/zxfb\/\d{6}\/t\d{8}_\d+\.html$/,
   ],
   'api.bls.gov': [/^\/publicAPI\/v1\/timeseries\/data\/[A-Z0-9]+$/],
+  'fred.stlouisfed.org': [/^\/graph\/fredgraph\.csv$/],
 }
 
 export function allowedFeedUrl(value: string): URL {
   let url: URL
   try { url = new URL(value) } catch { throw new Error('资讯源地址无效') }
   const paths = ALLOWED_FEEDS[url.hostname]
+  const allowedQuery = url.hostname === 'fred.stlouisfed.org' && /^\?id=(?:PAYEMS|CPIAUCNS)$/.test(url.search)
   if (url.protocol !== 'https:' || url.username || url.password || url.port || !paths ||
-      !paths.some(path => path.test(url.pathname)) || url.search || url.hash) throw new Error('资讯源地址不在允许列表')
+      !paths.some(path => path.test(url.pathname)) || (!allowedQuery && url.search) || url.hash) throw new Error('资讯源地址不在允许列表')
   return url
 }
 

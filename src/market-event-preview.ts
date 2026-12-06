@@ -57,7 +57,7 @@ export class MarketEventPreviewer {
     const existing = this.pending.get(key)
     if (existing) return existing
     const cn = indicator.id === 'cn_pmi' || indicator.id === 'cn_cpi'
-    const sourceName = cn ? '中国国家统计局' : '美国劳工统计局'
+    const sourceName = indicator.sourceName ?? (cn ? '中国国家统计局' : '美国劳工统计局')
     const labels: Record<EconomicIndicator['id'], string> = {
       cn_pmi: '中国制造业采购经理指数 PMI（%，50 为荣枯线）',
       cn_cpi: '中国居民消费价格指数 CPI 同比（%）',

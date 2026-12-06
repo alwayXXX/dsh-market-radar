@@ -3,7 +3,7 @@ import { RadarController } from './controller.ts'
 import { BENCHMARK_INSTRUMENTS, exportConfig, FX, GOLD, validateConfig } from './config.ts'
 import { PriceChart, Sparkline } from './chart.tsx'
 import { insertSnapshot } from './draft.ts'
-import { briefingPromptText, computeHoldingMetrics, computePortfolioSummary, displayZone, formatPercent, formatPrice, formatQuoteTime, quoteStatusText, quoteTooltip, snapshotText, STATUS_LABEL } from './snapshot.ts'
+import { briefingPromptText, computeHoldingMetrics, computePortfolioSummary, displayZone, formatMoney, formatPercent, formatPrice, formatQuoteTime, quoteStatusText, quoteTooltip, snapshotText, STATUS_LABEL } from './snapshot.ts'
 import type { InputActions, ClientContext } from './host-types.ts'
 import type { AlertKind, ChartRange, EconomicIndicator, EconomicIndicatorId, EconomicIndicatorsResult, Instrument, Market, MarketEvent, MarketEventPreview, MarketEventSource, MarketEventsResult, MarketImpact, PriceSeries, Quote, RadarApi, RadarConfig } from './types.ts'
 import styles from './styles.css'
@@ -194,7 +194,7 @@ function Settings({ radar }: { radar: RadarController }) {
     }}/>
     {pending && <div className="mr-import-preview"><strong>确认替换当前配置</strong><p>{pending.instruments.length} 个自选 · {pending.alerts.length} 条提醒。保留当前隐藏状态。</p><div className="mr-button-row"><button className="mr-button" onClick={() => setPending(null)}>取消</button><button className="mr-button mr-primary" disabled={state.busy} onClick={() => { void radar.save(c => { Object.assign(c, pending, { revision: c.revision, hidden: c.hidden }) }).then(() => { setPending(null); radar.notify('配置已导入'); void radar.refresh() }).catch(() => {}) }}>确认导入</button></div></div>}
     {error && <p className="mr-error" role="alert">{error}</p>}
-    <div className="mr-source-note"><h3>数据与运行</h3><p>A 股、港股与美股报价来自腾讯财经（异常时自动切至新浪财经备用源），黄金与人民币汇率来自新浪财经；美股走势与美元指数（DXY）/10年期美债收益率（US10Y）主源为 Yahoo Finance（DXY 不可用时自动回退新浪财经），美股日线不可用时自动回退腾讯财经；黄金日线还可能来自上海黄金交易所。免费数据可能存在延迟或暂时不可用。</p><p>监测在 DSH 运行且电脑保持唤醒时进行。自选、持仓和提醒保存在本机当前 profile。</p><p>已内置 A 股、港股与美股官方节假日与半日市日历（覆盖当年及已公告年度，未收录年份自动平滑回退常规交易时段）。</p></div>
+    <div className="mr-source-note"><h3>数据与运行</h3><p>A 股、港股与美股报价来自腾讯财经（异常时自动切至新浪财经备用源），黄金与人民币汇率来自新浪财经；美股走势与美元指数（DXY）/10年期美债收益率（US10Y）主源为 Yahoo Finance（DXY 不可用时自动回退新浪财经），美股日线不可用时自动回退腾讯财经；美国非农/CPI 主源为美国劳工统计局（受限时自动回退圣路易斯联储 FRED 官方镜像）；黄金日线还可能来自上海黄金交易所。免费数据可能存在延迟或暂时不可用。</p><p>监测在 DSH 运行且电脑保持唤醒时进行。自选、持仓和提醒保存在本机当前 profile。</p><p>已内置 A 股、港股与美股官方节假日与半日市日历（覆盖当年及已公告年度，未收录年份自动平滑回退常规交易时段）。</p></div>
     {state.snapshot.diagnostics && state.snapshot.diagnostics.length > 0 && <details className="mr-holdings"><summary><span>连接与数据源诊断</span><Icon name="arrow" size={13}/></summary><div className="mr-holdings-body">{state.snapshot.diagnostics.map(d => <div className="mr-diag-row" key={d.market}><strong>{MARKET_LABEL[d.market]} · {d.activeSource}</strong><span>{d.lastOkAt ? `最近成功 ${EVENT_TIME.format(new Date(d.lastOkAt))}` : '尚未成功'}{d.fallbackCount > 0 ? ` · 备用切源 ${d.fallbackCount} 次` : ''}{d.consecutiveFailures > 0 ? ` · 连续失败 ${d.consecutiveFailures} 次（${d.lastError ?? ''}）` : ''}</span></div>)}</div></details>}
   </section>
 }
@@ -366,7 +366,7 @@ function EconomicCard({ indicator, preview }: { indicator: EconomicIndicator; pr
       </div>
     </div>
     <p className="mr-economic-note">{ECONOMIC_NOTE[indicator.id]}</p>
-    <a href={source} target="_blank" rel="noopener noreferrer">{cn ? '中国国家统计局 ↗' : '美国劳工统计局 ↗'}</a>
+    <a href={source} target="_blank" rel="noopener noreferrer">{indicator.sourceName ?? (cn ? '中国国家统计局' : '美国劳工统计局')} ↗</a>
     <button className="mr-text-button mr-economic-analysis" type="button" disabled={indicator.value === null || loading} aria-expanded={!!analysis} onClick={() => { void toggleAnalysis() }}>{loading ? '正在生成 AI 解读…' : analysis ? '收起 AI 解读' : '生成 AI 解读'}</button>
     {indicator.value === null && <p className="mr-economic-note">当前数据不足，暂无法生成判断。</p>}
     {error && <p className="mr-error" role="alert">{error} <button className="mr-text-button" onClick={() => { void toggleAnalysis() }}>重试</button></p>}
@@ -535,10 +535,10 @@ function PortfolioCard({ radar }: { radar: RadarController }) {
     <div className="mr-portfolio-body">
       <div className="mr-portfolio-top"><span className="mr-muted">折算币种</span><div className="mr-event-switcher">{(['CNY', 'USD'] as const).map(c => <button key={c} type="button" className={currency === c ? 'mr-selected' : ''} disabled={state.busy} onClick={() => { void radar.save(cfg => { cfg.portfolioCurrency = c }).catch(() => {}) }}>{c}</button>)}</div></div>
       {summary && summary.count > 0 && <div className="mr-holdings-grid">
-        <div><span>估算总市值</span><strong>{hide ? '****' : `${formatPrice(summary.totalMarketValue)} ${currency}`}</strong></div>
-        <div><span>累计浮盈</span><strong className={hide ? undefined : summary.totalPnl >= 0 ? 'mr-up' : 'mr-down'}>{hide ? '****' : `${summary.totalPnl >= 0 ? '+' : ''}${formatPrice(summary.totalPnl)} ${currency}`}</strong></div>
+        <div><span>估算总市值</span><strong>{hide ? '****' : `${formatMoney(summary.totalMarketValue)} ${currency}`}</strong></div>
+        <div><span>累计浮盈</span><strong className={hide ? undefined : summary.totalPnl >= 0 ? 'mr-up' : 'mr-down'}>{hide ? '****' : `${summary.totalPnl >= 0 ? '+' : ''}${formatMoney(summary.totalPnl)} ${currency}`}</strong></div>
         <div><span>总收益率</span><strong className={hide ? undefined : summary.totalReturnPercent >= 0 ? 'mr-up' : 'mr-down'}>{hide ? '****' : formatPercent(summary.totalReturnPercent)}</strong></div>
-        <div><span>当日盈亏</span><strong className={hide || summary.dayPnl === null ? undefined : summary.dayPnl >= 0 ? 'mr-up' : 'mr-down'}>{hide ? '****' : summary.dayPnl === null ? '—' : `${summary.dayPnl >= 0 ? '+' : ''}${formatPrice(summary.dayPnl)} ${currency}`}</strong></div>
+        <div><span>当日盈亏</span><strong className={hide || summary.dayPnl === null ? undefined : summary.dayPnl >= 0 ? 'mr-up' : 'mr-down'}>{hide ? '****' : summary.dayPnl === null ? '—' : `${summary.dayPnl >= 0 ? '+' : ''}${formatMoney(summary.dayPnl)} ${currency}`}</strong></div>
       </div>}
       {summary && summary.marketWeights.length > 0 && <div className="mr-portfolio-weights">{summary.marketWeights.map(w => <span key={w.market}>{MARKET_LABEL[w.market]} {w.weightPercent.toFixed(1)}%</span>)}</div>}
       {summary && summary.skippedCount > 0 && <p className="mr-muted">有 {summary.skippedCount} 只持仓尚缺参考汇率暂未计入。</p>}
@@ -552,6 +552,7 @@ function Dashboard({ radar }: { radar: RadarController }) {
   const [groupTab, setGroupTab] = useState<string>('all')
   const [groupMgrOpen, setGroupMgrOpen] = useState(false)
   const [newGroup, setNewGroup] = useState('')
+  const [editingGroup, setEditingGroup] = useState<{ id: string; name: string } | null>(null)
   const [page, setPage] = useState<'list' | 'add' | 'rules' | 'settings'>('list')
   const [selected, setSelected] = useState<string | null>(null)
   const [preview, setPreview] = useState('')
@@ -602,7 +603,14 @@ function Dashboard({ radar }: { radar: RadarController }) {
                 const gid = `g-${crypto.randomUUID().slice(0, 8)}`
                 void radar.save(c => { c.groups.push({ id: gid, name }) }).then(() => setNewGroup('')).catch(() => {})
               }}><input value={newGroup} maxLength={24} placeholder="新建分组名称（如 核心持仓）" onChange={e => setNewGroup(e.target.value)}/><button className="mr-button mr-primary" disabled={state.busy || !newGroup.trim() || config.groups.length >= 20}>创建</button></form>
-              {config.groups.map(g => <div className="mr-group-mgr-item" key={g.id}><span>{g.name}</span><button type="button" className="mr-text-button mr-danger-text" disabled={state.busy} onClick={() => { if (activeGroupTab === g.id) setGroupTab('all'); void radar.save(c => { c.groups = c.groups.filter(x => x.id !== g.id); for (const inst of c.instruments) if (inst.groupId === g.id) delete inst.groupId }).catch(() => {}) }}>删除</button></div>)}
+              {config.groups.map(g => <div className="mr-group-mgr-item" key={g.id}>{editingGroup?.id === g.id
+                ? <form style={{ flexDirection: 'row', gap: 4, flex: 1 }} onSubmit={e => {
+                    e.preventDefault()
+                    const renamed = editingGroup.name.trim()
+                    if (!renamed || renamed.length > 24) return
+                    void radar.save(c => { const target = c.groups.find(x => x.id === g.id); if (target) target.name = renamed }).then(() => setEditingGroup(null)).catch(() => {})
+                  }}><input value={editingGroup.name} maxLength={24} onChange={e => setEditingGroup({ id: g.id, name: e.target.value })}/><button className="mr-button mr-primary" disabled={state.busy || !editingGroup.name.trim()}>保存</button><button type="button" className="mr-text-button" onClick={() => setEditingGroup(null)}>取消</button></form>
+                : <><span>{g.name}</span><span style={{ display: 'flex', gap: 8 }}><button type="button" className="mr-text-button" disabled={state.busy} onClick={() => setEditingGroup({ id: g.id, name: g.name })}>改名</button><button type="button" className="mr-text-button mr-danger-text" disabled={state.busy} onClick={() => { if (activeGroupTab === g.id) setGroupTab('all'); void radar.save(c => { c.groups = c.groups.filter(x => x.id !== g.id); for (const inst of c.instruments) if (inst.groupId === g.id) delete inst.groupId }).catch(() => {}) }}>删除</button></span></>}</div>)}
             </div>}
           </div>}
           <div className="mr-list-columns"><span>标的 / 代码</span><span>价格 / 涨跌幅</span></div>

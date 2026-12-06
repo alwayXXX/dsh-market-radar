@@ -2,6 +2,7 @@ import { fetchFeed, MAX_NBS_FEED_BYTES, NBS_FEED } from './market-events.ts'
 import type { EconomicIndicator, EconomicIndicatorId, EconomicIndicatorsResult } from './types.ts'
 
 const SERIES = { payroll: 'CES0000000001', cpi: 'CUUR0000SA0' } as const
+const FRED_SERIES = { payroll: 'PAYEMS', cpi: 'CPIAUCNS' } as const
 const NBS_LIST_URL = 'https://www.stats.gov.cn/sj/zxfb/'
 function cleanNbsText(raw: string): string {
   return raw
@@ -68,6 +69,63 @@ function monthKey(year: number, month: number): string {
   return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`
 }
 
+function buildUsIndicatorFromObservations(
+  observations: Map<string, number | null>,
+  id: 'payroll' | 'cpi',
+  fetchedAt: string,
+  meta?: { sourceUrl?: string; sourceName?: string },
+): EconomicIndicator {
+  const latest = [...observations.keys()].filter(key => observations.get(key) !== null).sort().at(-1)
+  if (!latest) throw new Error('没有可用的经济数据')
+  const [year, month] = latest.split('-').map(Number)
+  const calculate = (period: string): number | null => {
+    const current = observations.get(period)
+    const [y, m] = period.split('-').map(Number)
+    const prior = observations.get(monthKey(y, id === 'payroll' ? m - 1 : m - 12))
+    if (current == null || prior == null) return null
+    return id === 'payroll' ? (current - prior) / 10 : (current / prior - 1) * 100
+  }
+  const history = Array.from({ length: 8 }, (_, index) => {
+    const period = monthKey(year, month - 7 + index)
+    return { period, value: calculate(period) }
+  })
+  return {
+    id,
+    period: latest,
+    value: calculate(latest),
+    previous: calculate(monthKey(year, month - 1)),
+    history,
+    fetchedAt,
+    ...(meta?.sourceUrl ? { sourceUrl: meta.sourceUrl } : {}),
+    ...(meta?.sourceName ? { sourceName: meta.sourceName } : {}),
+  }
+}
+
+export function parseFredIndicator(csv: string, id: 'payroll' | 'cpi', fetchedAt: string): EconomicIndicator {
+  const lines = csv.trim().split(/\r?\n/).filter(l => l.trim().length > 0)
+  if (lines.length < 2) throw new Error('经济数据格式无效')
+  const header = /^(?:observation_date|DATE),([A-Z0-9]+)$/i.exec(lines[0].trim())
+  if (!header || header[1].toUpperCase() !== FRED_SERIES[id]) throw new Error('经济数据不可用')
+  const observations = new Map<string, number | null>()
+  for (let idx = 1; idx < lines.length; idx++) {
+    const row = /^(\d{4})-(0[1-9]|1[0-2])-\d{2},(.*)$/.exec(lines[idx].trim())
+    if (!row) continue
+    const period = `${row[1]}-${row[2]}`
+    if (observations.has(period)) throw new Error('经济数据月份重复')
+    const rawVal = row[3].trim()
+    if (!rawVal || rawVal === '.' || rawVal === '-') {
+      observations.set(period, null)
+    } else {
+      const val = /^\d+(?:\.\d+)?$/.test(rawVal) ? Number(rawVal) : null
+      observations.set(period, val !== null && Number.isFinite(val) && val > 0 ? val : null)
+    }
+  }
+  return buildUsIndicatorFromObservations(observations, id, fetchedAt, {
+    sourceUrl: `https://fred.stlouisfed.org/series/${FRED_SERIES[id]}`,
+    sourceName: '圣路易斯联储 FRED',
+  })
+}
+
 export function parseBlsIndicator(raw: string, id: 'payroll' | 'cpi', fetchedAt: string): EconomicIndicator {
   const result: unknown = JSON.parse(raw)
   if (!result || typeof result !== 'object') throw new Error('经济数据格式无效')
@@ -84,21 +142,7 @@ export function parseBlsIndicator(raw: string, id: 'payroll' | 'cpi', fetchedAt:
     const value = typeof row.value === 'string' && /^\d+(?:\.\d+)?$/.test(row.value) ? Number(row.value) : null
     observations.set(period, value !== null && Number.isFinite(value) && value > 0 ? value : null)
   }
-  const latest = [...observations.keys()].filter(key => observations.get(key) !== null).sort().at(-1)
-  if (!latest) throw new Error('没有可用的经济数据')
-  const [year, month] = latest.split('-').map(Number)
-  const calculate = (period: string): number | null => {
-    const current = observations.get(period)
-    const [y, m] = period.split('-').map(Number)
-    const prior = observations.get(monthKey(y, id === 'payroll' ? m - 1 : m - 12))
-    if (current == null || prior == null) return null
-    return id === 'payroll' ? (current - prior) / 10 : (current / prior - 1) * 100
-  }
-  const history = Array.from({ length: 8 }, (_, index) => {
-    const period = monthKey(year, month - 7 + index)
-    return { period, value: calculate(period) }
-  })
-  return { id, period: latest, value: calculate(latest), previous: calculate(monthKey(year, month - 1)), history, fetchedAt }
+  return buildUsIndicatorFromObservations(observations, id, fetchedAt)
 }
 
 const INDICATOR_IDS: EconomicIndicatorId[] = ['cn_pmi', 'cn_cpi', 'payroll', 'cpi']
@@ -134,8 +178,14 @@ export class EconomicIndicatorsFeed {
         if (!indicator) throw new Error(`国家统计局暂未包含 ${id}`)
         return indicator
       }
-      const url = `https://api.bls.gov/publicAPI/v1/timeseries/data/${SERIES[id]}`
-      return parseBlsIndicator(await fetchFeed(this.fetcher, url, this.signal), id, fetchedAt)
+      const blsUrl = `https://api.bls.gov/publicAPI/v1/timeseries/data/${SERIES[id]}`
+      try {
+        return parseBlsIndicator(await fetchFeed(this.fetcher, blsUrl, this.signal), id, fetchedAt)
+      } catch (err) {
+        if (this.signal.aborted) throw err
+        const fredUrl = `https://fred.stlouisfed.org/graph/fredgraph.csv?id=${FRED_SERIES[id]}`
+        return parseFredIndicator(await fetchFeed(this.fetcher, fredUrl, this.signal), id, fetchedAt)
+      }
     }))
     const unavailableSet = new Set<EconomicIndicatorId>()
     results.forEach((result, index) => {

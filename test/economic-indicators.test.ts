@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { EconomicIndicatorsFeed, parseBlsIndicator } from '../src/economic-indicators.ts'
+import { EconomicIndicatorsFeed, parseBlsIndicator, parseFredIndicator } from '../src/economic-indicators.ts'
 
 const payload = (seriesID: string, data: { year: string; period: string; value: string }[]) => JSON.stringify({ status: 'REQUEST_SUCCEEDED', Results: { series: [{ seriesID, data }] } })
 const fetched = '2026-11-23T12:00:00.000Z'
@@ -38,6 +38,7 @@ test('economic sources fail independently, share concurrent work and only retry 
   const requestedIds: string[] = []
   let cpiAvailable = false
   const fetcher: typeof fetch = async url => {
+    if (String(url).includes('fred.stlouisfed.org')) return new Response('down', { status: 503 })
     requests++
     if (String(url).includes('stats.gov.cn')) {
       return new Response(`<rss><channel>
@@ -125,4 +126,31 @@ test('EconomicIndicatorsFeed extracts CN PMI & CPI once per NBS RSS refresh alon
   assert.deepEqual(partial.unavailable, ['cn_cpi', 'payroll', 'cpi'])
   assert.equal(partial.indicators.length, 1)
   assert.equal(partial.indicators[0].id, 'cn_pmi')
+})
+
+test('parseFredIndicator parses PAYEMS/CPIAUCNS CSV with missing months and fails over seamlessly from BLS 403', async () => {
+  const fredPayems = ['observation_date,PAYEMS', '2026-10-01,159215', '2026-11-01,159209'].join('\n')
+  const fredCpi = ['observation_date,CPIAUCNS', '2025-09-01,324.800', '2025-10-01,', '2026-09-01,336.940', '2026-10-01,337.511'].join('\n')
+  const p = parseFredIndicator(fredPayems, 'payroll', fetched)
+  assert.equal(p.period, '2026-11')
+  assert.ok(Math.abs((p.value ?? 0) - (-0.6)) < 1e-6)
+  assert.equal(p.sourceName, '圣路易斯联储 FRED')
+  const c = parseFredIndicator(fredCpi, 'cpi', fetched)
+  assert.equal(c.period, '2026-10')
+  assert.equal(c.value, null)
+  assert.ok(Math.abs((c.previous ?? 0) - ((336.94 / 324.8 - 1) * 100)) < 1e-6)
+
+  const feed = new EconomicIndicatorsFeed(new AbortController().signal, async input => {
+    const u = String(input)
+    if (u.includes('stats.gov.cn')) return new Response('<rss><channel><item><title>2026年11月中国采购经理指数运行情况</title><description>制造业采购经理指数（PMI）为49.4%</description></item><item><title>2026年10月份居民消费价格同比上涨0.7%</title></item></channel></rss>')
+    if (u.includes('api.bls.gov')) return new Response('Access Denied', { status: 403 })
+    if (u.includes('id=PAYEMS')) return new Response(fredPayems)
+    if (u.includes('id=CPIAUCNS')) return new Response(fredCpi)
+    throw new Error('unexpected ' + u)
+  }, () => Date.parse(fetched))
+  const res = await feed.load()
+  assert.deepEqual(res.unavailable, [])
+  assert.equal(res.indicators.length, 4)
+  assert.equal(res.indicators.find(i => i.id === 'payroll')?.sourceName, '圣路易斯联储 FRED')
+  assert.equal(res.indicators.find(i => i.id === 'cpi')?.sourceUrl, 'https://fred.stlouisfed.org/series/CPIAUCNS')
 })

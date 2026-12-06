@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { RadarEngine } from './engine.ts'
-import { computePortfolioSummary, formatPercent, formatPrice, formatQuoteTime, snapshotText } from './snapshot.ts'
-import type { ChartRange, Market, MarketEventsResult, EconomicIndicatorsResult } from './types.ts'
+import { computePortfolioSummary, displayZone, formatPercent, formatPrice, formatQuoteTime, snapshotText } from './snapshot.ts'
+import type { ChartRange, Instrument, Market, MarketEventsResult, EconomicIndicatorsResult } from './types.ts'
 
 interface HostToolContext extends Context {
   tools?: {
@@ -22,7 +22,7 @@ interface HostToolContext extends Context {
 const VALID_MARKETS = new Set<Market>(['gold', 'cn', 'hk', 'us', 'fx'])
 const VALID_RANGES = new Set<ChartRange>(['1d', '5d', '1m', '6m', 'ytd', '1y', '5y', 'max'])
 
-function formatSeriesSummary(series: { points: { time: number; price: number }[]; range: ChartRange; source: string; note?: string; error?: string }, market: Market): string {
+function formatSeriesSummary(series: { points: { time: number; price: number }[]; range: ChartRange; source: string; note?: string; error?: string }, instrument: Instrument): string {
   if (!series.points.length) return `走势（${series.range}）：暂无可用数据${series.error ? `（${series.error}）` : ''}`
   const first = series.points[0]
   const last = series.points[series.points.length - 1]
@@ -33,7 +33,7 @@ function formatSeriesSummary(series: { points: { time: number; price: number }[]
     if (p.price < low) low = p.price
   }
   const spanPct = (last.price - first.price) / first.price * 100
-  const zone = market === 'us' ? 'America/New_York' : 'Asia/Shanghai'
+  const zone = displayZone(instrument)
   const fmt = new Intl.DateTimeFormat('zh-CN', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' })
   return `走势区间（${series.range}，${series.points.length} 点，来源 ${series.source}）：${fmt.format(first.time)} 至 ${fmt.format(last.time)}，区间涨跌 ${formatPercent(spanPct)}，最高 ${formatPrice(high)}，最低 ${formatPrice(low)}${series.note ? `（${series.note}）` : ''}`
 }
@@ -54,7 +54,8 @@ function formatEventsMarkdown(market: Market, eventsResult?: MarketEventsResult,
     }
     const lines = economicResult.indicators.map(ind => {
       const label = labels[ind.id] ?? ind.id
-      return `- ${label}（${ind.period}）：${ind.value === null ? '暂无' : ind.value}，前值 ${ind.previous === null ? '暂无' : ind.previous}（获取于 ${ind.fetchedAt}）`
+      const num = (v: number | null) => v === null ? '暂无' : Number(v.toFixed(2)).toString()
+      return `- ${label}（${ind.period}）：${num(ind.value)}，前值 ${num(ind.previous)}（获取于 ${ind.fetchedAt}）`
     })
     if (economicResult.unavailable.length) lines.push(`- 不可用指标：${economicResult.unavailable.join('、')}`)
     sections.push(`### 中美宏观经济指标（国家统计局 / BLS）\n${lines.join('\n')}`)
@@ -89,7 +90,7 @@ export async function executeMarketRadarTool(engine: RadarEngine, args: Record<s
     const lines = [snapshotText([quote], { goldSpread: quote.instrument.market === 'gold' ? snap.goldSpread : undefined, hideHoldings: snap.config.hideHoldings })]
     const timeLabel = formatQuoteTime(quote.instrument, quote.asOf)
     if (timeLabel) lines.push(`源站本地时间：${timeLabel}`)
-    if (series) lines.push(formatSeriesSummary(series, market))
+    if (series) lines.push(formatSeriesSummary(series, quote.instrument))
     return { markdown: lines.join('\n\n') }
   }
 

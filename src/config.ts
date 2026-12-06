@@ -111,10 +111,11 @@ export function migrateConfig(raw: unknown): { config: RadarConfig; migratedFrom
   let defaultCompare: Record<string, string> | undefined
   if (raw.defaultCompare !== undefined) {
     if (!record(raw.defaultCompare) || Object.keys(raw.defaultCompare).length > 100) throw new Error('对比基准设置无效')
+    const validTargets = new Set([...ids, ...BENCHMARK_INSTRUMENTS.map(b => b.id)])
     defaultCompare = {}
     for (const [k, v] of Object.entries(raw.defaultCompare)) {
       if (typeof v !== 'string' || k.length > 80 || v.length > 80) throw new Error('对比基准设置无效')
-      defaultCompare[k] = v
+      if (ids.has(k) && validTargets.has(v)) defaultCompare[k] = v
     }
   }
   for (const key of ['minimalBar', 'hideHoldings', 'desktopNotify', 'showSparklines', 'carousel'] as const) {

@@ -375,3 +375,46 @@ test('CN/HK/US quotes auto-failover from Tencent to Sina and engine records sour
   assert.equal(snap2.diagnostics?.find(d => d.market === 'cn')?.activeSource, '腾讯财经')
   assert.equal(snap2.diagnostics?.find(d => d.market === 'cn')?.fallbackCount, 1)
 })
+
+test('mixed FX batch retains DXY/US10Y when USDCNY fails over to whUSDCNY and keeps Yahoo five-minute metadata on 1d', async t => {
+  const clock = at('20261204150000')
+  const fetcher: typeof fetch = async input => {
+    const url = String(input)
+    if (url.includes('hq.sinajs.cn/list=fx_susd')) return new Response('down', { status: 503 })
+    if (url.includes('qt.gtimg.cn/q=whUSDCNY')) return new Response('v_whUSDCNY="310~美元在岸~USDCNY~6.6640~0~20261204150000~6.6601";')
+    if (url.includes('DX-Y.NYB')) return new Response('yahoo down', { status: 503 })
+    if (url.includes('hq.sinajs.cn/list=DINIW')) return new Response('var hq_str_DINIW="15:00:00,104.95,104.95,105.0,0,104.9,105.1,104.7,104.95,美元指数,2026-12-04";')
+    if (url.includes('%5ETNX')) {
+      return new Response(JSON.stringify({
+        chart: {
+          result: [{
+            meta: { symbol: '^TNX', currency: 'USD', exchangeTimezoneName: 'America/Chicago', dataGranularity: '5m', regularMarketPrice: 5.02, chartPreviousClose: 5.07, regularMarketTime: Math.floor(clock / 1000) },
+            timestamp: [Math.floor(clock / 1000) - 300, Math.floor(clock / 1000)],
+            indicators: { quote: [{ close: [5.03, 5.02] }] },
+          }],
+        },
+      }))
+    }
+    throw new Error('unexpected ' + url)
+  }
+  const provider = new PublicMarketProvider(fetcher, () => clock)
+  const fxBatch = [instrumentFor('fx', 'USDCNY'), instrumentFor('fx', 'DXY'), instrumentFor('fx', 'US10Y')]
+  const qs = await provider.quotes(fxBatch, AbortSignal.timeout(5000))
+  assert.deepEqual(qs.map(q => q.instrument.symbol), ['USDCNY', 'DXY', 'US10Y'])
+  assert.equal(qs[0].source, '腾讯财经（备用源）')
+  assert.equal(qs[1].source, '新浪财经（备用源）')
+  assert.equal(qs[2].source, 'Yahoo Finance')
+
+  const cfg = defaultConfig()
+  cfg.instruments = fxBatch
+  cfg.pinned = ['fx:DXY']
+  const engine = new RadarEngine({ async load() { return { config: cfg } }, async save() {} }, provider, () => clock)
+  t.after(() => engine.dispose())
+  await engine.refresh(true)
+  const us10ySeries = await engine.series('fx:US10Y', '1d')
+  assert.equal(us10ySeries.source, 'Yahoo Finance')
+  assert.equal(us10ySeries.granularity, 'five-minute')
+  const q1d = await engine.queryInstrument('fx', 'US10Y', '1d')
+  assert.equal(q1d.series?.source, 'Yahoo Finance')
+  assert.equal(q1d.series?.granularity, 'five-minute')
+})
