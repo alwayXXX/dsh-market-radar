@@ -8,8 +8,8 @@
 
 - **五市场自选与黄金折溢价**：支持黄金（`XAU`、`AU9999`）、A 股、港股（个股与恒指/恒生科技/国企指数）、美股及人民币汇率（`USDCNH`、`USDCNY`）；黄金详情页自动按 `USD/CNH` 汇率计算伦敦金折合人民币克价及沪金内外盘实时价差。
 - **多周期走势、相对强弱对比与微缩线**：提供 1 天至 Max 走势图（支持鼠标悬停、方向键读数与叠加基准归 `0%` 强弱对比及超额 `Δ%`），美股日线以 Yahoo Finance 为主源，不可用时自动回退腾讯财经前复权日线；可在设置开启零额外网络请求的列表微缩走势线。
-- **轻量化持仓与隐私防窥**：支持为任一自选设置成本价与可选数量计算持仓收益率与浮动盈亏，并提供「底栏防窥极简模式」和「隐藏持仓金额与盈亏」开关。
-- **提醒与 AI 协同**：支持价格/涨跌幅方向提醒及可选的系统桌面通知，支持向 DSH Agent 注册只读工具 `market_radar_query` 在对话内主动查行情，或手动将行情快照写入对话草稿。
+- **多币种持仓汇总与隐私防窥**：支持为任一自选设置成本价与可选数量计算单标收益率与浮盈，并在列表顶部提供自动按实时 `USD/CNH` 与 `HKD/CNY` 折算的「多币种持仓总览」（支持 `CNY`/`USD` 切换），同时提供「底栏防窥极简模式」和「隐藏持仓金额与盈亏」开关。
+- **高阶提醒与 AI 协同**：支持价格、涨跌幅方向、**沪金内外盘价差（±元/克）**以及**一次性触发后自动停用**提醒与系统桌面通知；向 DSH Agent 注册只读工具 `market_radar_query` 在对话内查行情，或手动将行情快照写入对话草稿。
 
 ## 安装
 
@@ -40,8 +40,8 @@
    - **设置微缩走势线**：在「设置」中开启「列表显示微缩走势线」后，仅复用已缓存或采集的分时点位渲染，不触发额外网络请求。
    - **黄金内外盘价差**：查看 `XAU` 或 `AU9999` 详情时会自动展示按离岸人民币汇率折算的内外盘价差。
 
-3. **持仓成本与防窥设置**
-   在标的详情展开「持仓成本与盈亏」录入成本价（数量可选），即可查看持仓收益率与浮动盈亏。在「设置」中可随时开启：
+3. **多币种持仓汇总与防窥设置**
+   在标的详情展开「持仓成本与盈亏」录入成本价（数量可选），自选顶部会自动出现可折叠的「持仓总览（`CNY` / `USD`）」，按新浪财经参考汇率实时折算各市场总市值、累计/当日浮盈与仓位占比（不存储任何交易流水）。在「设置」中可随时开启：
    - **底栏防窥极简模式**：底栏只展示精简代码与灰阶数字，隐藏中文名称与红绿涨跌色；
    - **隐藏持仓金额与盈亏**：在列表、详情及 AI 快照中对成本和盈亏统一脱敏。
 
@@ -49,8 +49,8 @@
    - A 股详情展示国家统计局近期发布；美股与黄金详情展示美联储公告与下一次美国 CPI 计划时间；港股详情可在两者间切换。
    - 自选看板底部可展开「经济数据」查看**中国制造业 PMI**、**中国 CPI 同比**与美国非农就业月度变化、美国 CPI 同比，支持按需调用 DSH 模型生成解读。
 
-5. **提醒、桌面通知与快捷键**
-   支持「价格高于/低于」与「当日涨幅/跌幅/涨跌幅绝对值达到」五类条件（默认冷却 15 分钟）。在「提醒」或「设置」开启「系统桌面通知提醒」且系统授权后，新触发的提醒会同步弹出桌面通知。DSH 获得焦点时按 **Ctrl+Shift+F9**（Windows）或 **Command+Shift+F9**（macOS）可一键隐藏界面并强制静音全部提醒。
+5. **高阶提醒、桌面通知与快捷键**
+   支持「价格高于/低于」「当日涨幅/跌幅/涨跌幅绝对值达到」，以及针对 `XAU`/`AU9999` 的「**沪金内外盘价差（±元/克）**」提醒，均可勾选「**一次性提醒**」（触发一次即自动停用并落盘保存，不再重复打扰）。在「提醒」或「设置」开启「系统桌面通知提醒」且系统授权后，新触发的提醒会同步弹出桌面通知。DSH 获得焦点时按 **Ctrl+Shift+F9**（Windows）或 **Command+Shift+F9**（macOS）可一键隐藏界面并强制静音全部提醒。
 
 6. **对话查询工具与快照**
    如果当前对话启用了插件工具，DSH 中的 AI 可直接调用只读工具 `market_radar_query` 获取你的自选报价、单标的行情摘要及已配置的市场事件（受「隐藏持仓金额与盈亏」保护）；也可以继续在面板点「准备行情快照」人工预览后放入草稿。
@@ -85,7 +85,7 @@ DSH Market Radar brings gold, China A-share, Hong Kong stock, US stock, and RMB 
 ### Key Capabilities
 - **Multi-market watchlist & Macro anchors**: Track gold (`XAU`, `AU9999`), China A-shares (`sh`/`sz`/`bj`), HK stocks and indices (`00700`, `HSI`, `HSTECH`, `HSCEI`), US equities/ETFs/indices (`AAPL`, `VOO`, `BRK.B`, `.INX`, `.DJI`, `.IXIC`, `.NDX`), RMB FX (`USDCNH`, `USDCNY`), and global macro anchors (`DXY` US Dollar Index, `US10Y` 10Y US Treasury Yield). Gold details show live domestic/international spread (`Au99.99` vs `XAU` converted via `USD/CNH`).
 - **Resilient charts, benchmark overlay & sparklines**: View 1D–Max charts, overlay a `0%`-indexed benchmark curve (`Δ%` excess return across shared timeframes), toggle zero-request watchlist sparklines, inspect US pre-market/after-hours labels, and fall back to Tencent adjusted daily bars when Yahoo Finance fails.
-- **Holdings, stealth mode & alerts**: Optionally enter cost basis and shares per instrument, mask amounts via **Hide holdings**, toggle **Minimal bottom bar** to show monochrome codes only, and enable optional **Desktop notifications** alongside threshold alerts (`Ctrl/Cmd+Shift+F9` hides and mutes).
+- **Holdings, portfolio FX summary & alerts**: Enter cost basis and shares per instrument, view multi-currency **Portfolio Overview** converted via live `USD/CNH` and `HKD/CNY` (`CNY`/`USD`), toggle **Hide holdings** or **Minimal bottom bar**, and configure one-shot or gold domestic/international spread (`±CNY/g`) threshold alerts alongside desktop notifications (`Ctrl/Cmd+Shift+F9` hides and mutes).
 - **DSH AI integration**: Exposes a read-only `market_radar_query` agent tool (respecting `hideHoldings`) in addition to manual editable chat draft snapshots and on-demand NBS/Fed/BLS event and macro previews.
 
 ### Install, Data & Disclaimer

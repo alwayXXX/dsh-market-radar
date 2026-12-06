@@ -28,6 +28,7 @@ export class RadarEngine {
   private inFlightInstrumentsKey = ''
   private queuedForceRefresh?: Promise<RadarSnapshot>
   private mutation: Promise<unknown> = Promise.resolve()
+  private lastFxFetchAt = 0
   private disposed = false
   private readonly ready: Promise<void>
   constructor(private store: ConfigStore, private provider: MarketProvider = new PublicMarketProvider(), private now: () => number = Date.now) {
@@ -59,13 +60,19 @@ export class RadarEngine {
       if (q.status !== 'error') q.status = quoteStatus(q.instrument, q.asOf, now)
       if (q.instrument.market === 'us') q.session = usSession(now)
     }
-    const spread = computeGoldSpread(
-      copy.quotes['gold:XAU'],
-      copy.quotes['gold:AU9999'],
-      copy.quotes['fx:USDCNH']?.price ?? this.provider.getUsdCnh?.()?.rate ?? null,
-      copy.quotes['fx:USDCNH']?.asOf ?? this.provider.getUsdCnh?.()?.asOf ?? null,
-    )
+    const fxRates = this.provider.getFxRates?.()
+    const usdCnhRate = copy.quotes['fx:USDCNH']?.price ?? fxRates?.usdCnh?.rate ?? this.provider.getUsdCnh?.()?.rate ?? null
+    const usdCnhAsOf = copy.quotes['fx:USDCNH']?.asOf ?? fxRates?.usdCnh?.asOf ?? this.provider.getUsdCnh?.()?.asOf ?? null
+    const hkdCnyRate = fxRates?.hkdCny?.rate ?? null
+    const spread = computeGoldSpread(copy.quotes['gold:XAU'], copy.quotes['gold:AU9999'], usdCnhRate, usdCnhAsOf)
     if (spread) copy.goldSpread = spread
+    if (usdCnhRate || hkdCnyRate) {
+      copy.fxRates = {
+        ...(usdCnhRate ? { usdCnh: usdCnhRate } : {}),
+        ...(hkdCnyRate ? { hkdCny: hkdCnyRate } : {}),
+        asOf: usdCnhAsOf ?? fxRates?.hkdCny?.asOf ?? null,
+      }
+    }
     const sparklines: Record<string, number[]> = {}
     for (const inst of copy.config.instruments) {
       const cached = this.history.get(`${inst.id}|1d`)?.series.points
@@ -238,10 +245,34 @@ export class RadarEngine {
         for (const i of group) this.markError(i.id, e instanceof Error ? e.message : '连接失败')
       }
     }))
+    if (!this.disposed && this.provider.fetchFxRates) {
+      const fx = this.provider.getFxRates?.()
+      const hasUsdHold = instruments.some(i => i.currency === 'USD' && (i.costPrice ?? 0) > 0 && (i.shares ?? 0) > 0)
+      const hasHkdHold = instruments.some(i => i.currency === 'HKD' && (i.costPrice ?? 0) > 0 && (i.shares ?? 0) > 0)
+      const needUsd = hasUsdHold && !fx?.usdCnh && !this.state.quotes['fx:USDCNH'] && !this.provider.getUsdCnh?.()
+      const needHkd = hasHkdHold && !fx?.hkdCny
+      if ((needUsd || needHkd) && this.now() - this.lastFxFetchAt >= 300_000) {
+        this.lastFxFetchAt = this.now()
+        await this.provider.fetchFxRates(this.controller.signal).catch(() => {})
+      }
+    }
     if (!this.disposed) {
-      const quotes = (await this.snapshot()).quotes
-      const events = this.alertEngine.evaluate(this.state.config.alerts, quotes, this.now(), this.state.config.hidden)
-      if (events.length) { this.state.alerts = [...events, ...this.state.alerts].slice(0, 30); this.state.alertsRevision!++ }
+      const snap = await this.snapshot()
+      const events = this.alertEngine.evaluate(this.state.config.alerts, snap.quotes, this.now(), this.state.config.hidden, snap.goldSpread)
+      if (events.length) {
+        this.state.alerts = [...events, ...this.state.alerts].slice(0, 30)
+        this.state.alertsRevision!++
+        const firedIds = new Set(events.map(e => e.ruleId))
+        if (this.state.config.alerts.some(r => firedIds.has(r.id) && r.once && r.enabled)) {
+          this.state.config = {
+            ...this.state.config,
+            revision: this.state.config.revision + 1,
+            alerts: this.state.config.alerts.map(r => firedIds.has(r.id) && r.once ? { ...r, enabled: false } : r),
+          }
+          const persistCopy = structuredClone(this.state.config)
+          this.mutation = this.mutation.then(() => { if (!this.disposed) return this.store.save(persistCopy) }).catch(() => {})
+        }
+      }
       this.state.updatedAt = new Date(this.now()).toISOString()
     }
     return this.snapshot()

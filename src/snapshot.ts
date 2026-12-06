@@ -1,4 +1,4 @@
-import type { GoldSpread, Instrument, Market, Quote } from './types.ts'
+import type { FxRates, GoldSpread, Instrument, Market, PortfolioCurrency, PortfolioSummary, Quote } from './types.ts'
 export const TROY_OUNCE_GRAMS = 31.1034768
 const MARKET_TEXT: Record<Market, string> = { gold: '黄金', cn: 'A股', hk: '港股', us: '美股', fx: '汇率' }
 export const STATUS_LABEL = { live: '最新报价', closed: '常规休市时段', delayed: '报价已延迟', error: '连接失败', unknown: '状态未知' }
@@ -15,6 +15,48 @@ export function computeGoldSpread(xau?: Quote, au9999?: Quote, usdCnh?: number |
   const spreadPerGram = au9999.price - xauCnyPerGram
   const spreadPercent = (spreadPerGram / xauCnyPerGram) * 100
   return { usdCnh, xauCnyPerGram, au9999: au9999.price, spreadPerGram, spreadPercent, asOf: au9999.asOf ?? xau.asOf ?? fxAsOf ?? null }
+}
+export function computePortfolioSummary(instruments: Instrument[], quotes: Record<string, Quote>, baseCurrency: PortfolioCurrency = 'CNY', fxRates?: FxRates): PortfolioSummary | null {
+  const holders = instruments.filter(i => i.costPrice && Number.isFinite(i.costPrice) && i.costPrice > 0 && i.shares && Number.isFinite(i.shares) && i.shares > 0 && quotes[i.id] && Number.isFinite(quotes[i.id].price) && quotes[i.id].price > 0)
+  if (!holders.length) return null
+  const rateFor = (cur: Instrument['currency']): number | undefined => {
+    if (cur === baseCurrency) return 1
+    if (baseCurrency === 'CNY') {
+      if (cur === 'USD') return fxRates?.usdCnh && fxRates.usdCnh > 0 ? fxRates.usdCnh : undefined
+      if (cur === 'HKD') return fxRates?.hkdCny && fxRates.hkdCny > 0 ? fxRates.hkdCny : undefined
+    } else {
+      if (cur === 'CNY') return fxRates?.usdCnh && fxRates.usdCnh > 0 ? 1 / fxRates.usdCnh : undefined
+      if (cur === 'HKD') return fxRates?.hkdCny && fxRates.hkdCny > 0 && fxRates?.usdCnh && fxRates.usdCnh > 0 ? fxRates.hkdCny / fxRates.usdCnh : undefined
+    }
+    return undefined
+  }
+  let totalMarketValue = 0, totalCost = 0, dayPnl: number | null = 0, count = 0, skippedCount = 0
+  const byMarket = new Map<Market, number>()
+  const fxUsed: { usdCnh?: number; hkdCny?: number } = {}
+  for (const inst of holders) {
+    const mult = rateFor(inst.currency)
+    if (!mult) { skippedCount++; continue }
+    if (inst.currency === 'USD' && baseCurrency === 'CNY' && fxRates?.usdCnh) fxUsed.usdCnh = fxRates.usdCnh
+    if (inst.currency === 'CNY' && baseCurrency === 'USD' && fxRates?.usdCnh) fxUsed.usdCnh = fxRates.usdCnh
+    if (inst.currency === 'HKD') {
+      if (fxRates?.hkdCny) fxUsed.hkdCny = fxRates.hkdCny
+      if (baseCurrency === 'USD' && fxRates?.usdCnh) fxUsed.usdCnh = fxRates.usdCnh
+    }
+    const q = quotes[inst.id]
+    const mv = q.price * inst.shares! * mult
+    const cost = inst.costPrice! * inst.shares! * mult
+    totalMarketValue += mv
+    totalCost += cost
+    if (dayPnl !== null) dayPnl = q.change === null ? null : dayPnl + q.change * inst.shares! * mult
+    byMarket.set(inst.market, (byMarket.get(inst.market) ?? 0) + mv)
+    count++
+  }
+  if (!count) return { baseCurrency, totalMarketValue: 0, totalCost: 0, totalPnl: 0, totalReturnPercent: 0, dayPnl: null, count: 0, skippedCount, marketWeights: [], fxUsed }
+  const totalPnl = totalMarketValue - totalCost
+  const marketWeights = [...byMarket.entries()]
+    .map(([market, marketValue]) => ({ market, marketValue, weightPercent: totalMarketValue > 0 ? marketValue / totalMarketValue * 100 : 0 }))
+    .sort((a, b) => b.weightPercent - a.weightPercent)
+  return { baseCurrency, totalMarketValue, totalCost, totalPnl, totalReturnPercent: totalCost > 0 ? totalPnl / totalCost * 100 : 0, dayPnl, count, skippedCount, marketWeights, fxUsed }
 }
 export function computeHoldingMetrics(instrument: Instrument, quote?: Quote): { costReturnPercent: number; marketValue?: number; totalPnl?: number; dayPnl?: number | null } | null {
   if (!instrument.costPrice || !Number.isFinite(instrument.costPrice) || instrument.costPrice <= 0 || !quote || !Number.isFinite(quote.price)) return null

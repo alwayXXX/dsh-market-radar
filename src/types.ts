@@ -92,7 +92,7 @@ export interface EconomicIndicatorsResult {
   indicators: EconomicIndicator[]
   unavailable: EconomicIndicatorId[]
 }
-export type AlertKind = 'above' | 'below' | 'move' | 'move_up' | 'move_down'
+export type AlertKind = 'above' | 'below' | 'move' | 'move_up' | 'move_down' | 'spread_above' | 'spread_below'
 export interface AlertRule {
   id: string
   instrumentId: string
@@ -100,6 +100,21 @@ export interface AlertRule {
   value: number
   enabled: boolean
   cooldownMinutes: number
+  once?: boolean
+}
+export type PortfolioCurrency = 'CNY' | 'USD'
+export interface FxRates { usdCnh?: number; hkdCny?: number; asOf?: string | null }
+export interface PortfolioSummary {
+  baseCurrency: PortfolioCurrency
+  totalMarketValue: number
+  totalCost: number
+  totalPnl: number
+  totalReturnPercent: number
+  dayPnl: number | null
+  count: number
+  skippedCount: number
+  marketWeights: { market: Market; marketValue: number; weightPercent: number }[]
+  fxUsed: { usdCnh?: number; hkdCny?: number }
 }
 export interface AlertEvent { id: string; ruleId: string; instrumentId: string; text: string; at: string; read?: boolean }
 export interface RadarConfig {
@@ -114,6 +129,7 @@ export interface RadarConfig {
   hideHoldings?: boolean
   desktopNotify?: boolean
   showSparklines?: boolean
+  portfolioCurrency?: PortfolioCurrency
 }
 export interface RadarSnapshot {
   config: RadarConfig
@@ -122,6 +138,7 @@ export interface RadarSnapshot {
   alertsRevision?: number
   alertsEpoch?: string
   goldSpread?: GoldSpread
+  fxRates?: FxRates
   sparklines?: Record<string, number[]>
   updatedAt: string
   errors?: Record<string, string>

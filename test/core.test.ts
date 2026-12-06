@@ -2,10 +2,10 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { defaultConfig, instrumentFor, validateConfig } from '../src/config.ts'
 import { sourceTime, quoteStatus, scheduledClosed, usSession } from '../src/market-time.ts'
-import { parseTencent, parseSina, parseGoldSeries, parseTencentSeries, PublicMarketProvider, sanitizePoints } from '../src/providers.ts'
+import { parseTencent, parseSina, parseSinaFxRate, parseGoldSeries, parseTencentSeries, PublicMarketProvider, sanitizePoints } from '../src/providers.ts'
 import { AlertEngine } from '../src/alerts.ts'
 import { RadarEngine } from '../src/engine.ts'
-import { computeGoldSpread, computeHoldingMetrics, formatPrice, formatQuoteTime, quoteStatusText, quoteTooltip, snapshotText } from '../src/snapshot.ts'
+import { computeGoldSpread, computeHoldingMetrics, computePortfolioSummary, formatPrice, formatQuoteTime, quoteStatusText, quoteTooltip, snapshotText } from '../src/snapshot.ts'
 import type { AlertRule, Instrument, Quote, RadarConfig } from '../src/types.ts'
 import type { ConfigStore } from '../src/storage.ts'
 
@@ -514,4 +514,92 @@ test('sparklines use only in-memory samples (>=4 points) with 0 extra network re
   assert.equal(historyRequests, 1)
   assert.equal(benchSeries.instrumentId, 'fx:DXY')
   assert.deepEqual(benchSeries.points.map(p => p.price), [3200, 3250])
+})
+
+test('HKDCNY piggyback and computePortfolioSummary convert CN/HK/US holdings across CNY and USD bases', async () => {
+  const sinaBody = [
+    'var hq_str_hf_XAU="3650,0,3650,3651,3660,3640,14:00:00,3620,3610,0,0,0,2026-12-04,伦敦金";',
+    'var hq_str_fx_susdcnh="14:00:00,7.2000,7.2010,7.2000,0,7.1900,7.2100,7.1800,7.2000,离岸人民币,0.14,0.01,0,,7.3,7.1,,2026-12-04";',
+    'var hq_str_fx_shkdcny="14:00:00,0.9000,0.9000,0.9000,0,0.9000,0.9000,0.9000,0.9000,港元兑人民币,0,0,0,,,, ,2026-12-04";',
+  ].join('')
+  assert.equal(parseSinaFxRate(sinaBody, 'HKDCNY')?.rate, 0.9)
+  const provider = new PublicMarketProvider(async () => new Response(sinaBody))
+  await provider.quotes([gold], AbortSignal.timeout(5000))
+  assert.equal(provider.getFxRates().usdCnh?.rate, 7.2)
+  assert.equal(provider.getFxRates().hkdCny?.rate, 0.9)
+
+  const cnStock = { ...instrumentFor('cn', 'sh600519'), costPrice: 1000, shares: 10 }
+  const hkStock = { ...instrumentFor('hk', '00700'), costPrice: 300, shares: 100 }
+  const usStock = { ...instrumentFor('us', 'AAPL'), costPrice: 200, shares: 10 }
+  const quotes = {
+    [cnStock.id]: quote(1100, now, cnStock),
+    [hkStock.id]: quote(330, now, hkStock),
+    [usStock.id]: quote(250, now, usStock),
+  }
+  const cnySum = computePortfolioSummary([cnStock, hkStock, usStock], quotes, 'CNY', { usdCnh: 7.2, hkdCny: 0.9 })!
+  // MV: 11000 CNY + 330*100*0.9 (29700) + 250*10*7.2 (18000) = 58700
+  // Cost: 10000 + 27000 + 14400 = 51400 => PnL 7300
+  assert.equal(cnySum.count, 3)
+  assert.equal(cnySum.skippedCount, 0)
+  assert.ok(Math.abs(cnySum.totalMarketValue - 58700) < 1e-6)
+  assert.ok(Math.abs(cnySum.totalPnl - 7300) < 1e-6)
+  assert.equal(cnySum.marketWeights[0].market, 'hk')
+
+  const usdSum = computePortfolioSummary([cnStock, hkStock, usStock], quotes, 'USD', { usdCnh: 7.2, hkdCny: 0.9 })!
+  assert.ok(Math.abs(usdSum.totalMarketValue - 58700 / 7.2) < 1e-6)
+
+  const partialSum = computePortfolioSummary([cnStock, hkStock], quotes, 'CNY', {})!
+  assert.equal(partialSum.count, 1)
+  assert.equal(partialSum.skippedCount, 1)
+})
+
+test('one-shot alerts persist disabled state on trigger and gold spread thresholds fire cleanly', async t => {
+  const xau = instrumentFor('gold', 'XAU'), au = instrumentFor('gold', 'AU9999')
+  let clock = Date.parse('2026-12-04T06:00:00Z')
+  let xauPrice = 3650
+  let auPrice = 840 // converted 3650*7.2/31.1034768 = 844.92 => spread ~ -4.92
+  const savedConfigs: RadarConfig[] = []
+  let cfg: RadarConfig = {
+    version: 1, revision: 0, instruments: [xau, au], pinned: [xau.id, au.id], hidden: false, colorMode: 'red-up',
+    alerts: [
+      { id: 'once-above', instrumentId: xau.id, kind: 'above', value: 3660, enabled: true, cooldownMinutes: 1, once: true },
+      { id: 'spread-low', instrumentId: au.id, kind: 'spread_below', value: -5, enabled: true, cooldownMinutes: 1 },
+    ],
+  }
+  const parsed = validateConfig(JSON.parse(JSON.stringify(cfg)))
+  assert.equal(parsed.alerts[1].value, -5)
+  assert.throws(() => validateConfig({ ...cfg, instruments: [...cfg.instruments, cn], alerts: [{ id: 'bad', instrumentId: cn.id, kind: 'spread_above', value: 5, enabled: true, cooldownMinutes: 1 }] }), /黄金价差/)
+
+  const store: ConfigStore = {
+    async load() { return { config: cfg } },
+    async save(next) { cfg = structuredClone(next); savedConfigs.push(structuredClone(next)) },
+  }
+  const engine = new RadarEngine(store, {
+    quotes: async items => items.map(item => quote(item.id === xau.id ? xauPrice : auPrice, clock, item)),
+    series: async () => [],
+    getUsdCnh: () => ({ rate: 7.2, asOf: new Date(clock).toISOString() }),
+  }, () => clock)
+  t.after(() => engine.dispose())
+
+  // Poll 1: baseline
+  await engine.refresh(true)
+  assert.equal((await engine.snapshot()).alerts.length, 0)
+
+  // Poll 2: trigger both once-above (xau=3670) and spread-below (au=840 vs xau=3670*7.2/31.1035=849.55 => spread -9.55 <= -5)
+  clock += 65_000
+  xauPrice = 3670
+  const snap2 = await engine.refresh(true)
+  assert.equal(snap2.alerts.length, 2)
+  assert.match(snap2.alerts.map(a => a.text).join('\n'), /沪金内外盘价差 低于或等于 -5 元\/克/)
+  assert.equal(snap2.config.alerts[0].enabled, false, 'once alert immediately disabled')
+
+  // Allow queued store save to finish & verify persistence + no re-trigger
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(savedConfigs.length >= 1)
+  assert.equal(savedConfigs.at(-1)!.alerts[0].enabled, false)
+
+  const alerts = new AlertEngine()
+  const liveXau = quote(3670, clock, xau)
+  const staleAu = { ...quote(840, clock - 200_000, au), status: 'delayed' as const }
+  assert.equal(alerts.evaluate([{ id: 's', instrumentId: au.id, kind: 'spread_below', value: -5, enabled: true, cooldownMinutes: 1 }], { [xau.id]: liveXau, [au.id]: staleAu }, clock, false, computeGoldSpread(liveXau, staleAu, 7.2)).length, 0, 'stale gold leg never fires spread alert')
 })

@@ -58,8 +58,8 @@ export function parseSinaDxy(body: string, i: Instrument, now = Date.now()): Quo
   const change = previousClose === null ? null : price - previousClose
   return { instrument: i, price, previousClose, change, changePercent: change === null ? null : change / previousClose! * 100, source: '新浪财经（备用源）', asOf, receivedAt: new Date(now).toISOString(), status: quoteStatus(i, asOf, now) }
 }
-export function parseSinaFxRate(body: string, symbol: 'USDCNH' | 'USDCNY' = 'USDCNH'): { rate: number; asOf: string | null } | null {
-  const key = symbol === 'USDCNH' ? 'fx_susdcnh' : 'fx_susdcny'
+export function parseSinaFxRate(body: string, symbol: 'USDCNH' | 'USDCNY' | 'HKDCNY' = 'USDCNH'): { rate: number; asOf: string | null } | null {
+  const key = symbol === 'USDCNH' ? 'fx_susdcnh' : symbol === 'USDCNY' ? 'fx_susdcny' : 'fx_shkdcny'
   const match = new RegExp(`\\bvar\\s+hq_str_${key}="([^"\\r\\n]*)"\\s*;`).exec(body)
   if (!match) return null
   const f = match[1].split(',')
@@ -269,6 +269,8 @@ export interface MarketProvider {
   series(instrument: Instrument, signal: AbortSignal): Promise<PricePoint[]>
   history?(instrument: Instrument, range: Exclude<ChartRange, '1d'>, signal: AbortSignal): Promise<HistoricalSeries>
   getUsdCnh?(): { rate: number; asOf: string | null } | null
+  getFxRates?(): { usdCnh?: { rate: number; asOf: string | null }; hkdCny?: { rate: number; asOf: string | null } }
+  fetchFxRates?(signal: AbortSignal): Promise<void>
 }
 export class PublicMarketProvider implements MarketProvider {
   private goldDaily = new Map<string, { points: PricePoint[]; at: number }>()
@@ -277,8 +279,19 @@ export class PublicMarketProvider implements MarketProvider {
   private fxDailyPending = new Map<string, Promise<PricePoint[]>>()
   private usQualified = new Map<string, string>()
   private lastUsdCnh: { rate: number; asOf: string | null } | null = null
+  private lastHkdCny: { rate: number; asOf: string | null } | null = null
   constructor(private fetcher: typeof fetch = fetch, private now: () => number = Date.now) {}
   getUsdCnh() { return this.lastUsdCnh }
+  getFxRates() { return { ...(this.lastUsdCnh ? { usdCnh: this.lastUsdCnh } : {}), ...(this.lastHkdCny ? { hkdCny: this.lastHkdCny } : {}) } }
+  private recordFx(body: string) {
+    const usd = parseSinaFxRate(body, 'USDCNH')
+    if (usd) this.lastUsdCnh = usd
+    const hkd = parseSinaFxRate(body, 'HKDCNY')
+    if (hkd) this.lastHkdCny = hkd
+  }
+  async fetchFxRates(signal: AbortSignal): Promise<void> {
+    this.recordFx(await this.text('https://hq.sinajs.cn/list=fx_susdcnh,fx_shkdcny', signal))
+  }
   private async text(url: string, signal: AbortSignal, body?: string, maxBytes = 2_000_000): Promise<string> {
     const hostname = new URL(url).hostname
     if (!NETWORK_DOMAINS.includes(hostname)) throw new Error('行情地址不在允许列表')
@@ -308,10 +321,9 @@ export class PublicMarketProvider implements MarketProvider {
     if (!instruments.length) return []
     const market = instruments[0].market
     if (market === 'gold') {
-      const codes = [...instruments.map(i => i.symbol === 'XAU' ? 'hf_XAU' : 'gds_AU9999'), 'fx_susdcnh']
+      const codes = [...instruments.map(i => i.symbol === 'XAU' ? 'hf_XAU' : 'gds_AU9999'), 'fx_susdcnh', 'fx_shkdcny']
       const body = await this.text(`https://hq.sinajs.cn/list=${codes.join(',')}`, signal)
-      const fx = parseSinaFxRate(body, 'USDCNH')
-      if (fx) this.lastUsdCnh = fx
+      this.recordFx(body)
       return parseSina(body, instruments, this.now())
     }
     if (market === 'fx') {
@@ -321,10 +333,9 @@ export class PublicMarketProvider implements MarketProvider {
       let firstError: unknown
       if (cnyFx.length) {
         try {
-          const codes = cnyFx.map(i => i.symbol === 'USDCNH' ? 'fx_susdcnh' : 'fx_susdcny')
+          const codes = [...new Set([...cnyFx.map(i => i.symbol === 'USDCNH' ? 'fx_susdcnh' : 'fx_susdcny'), 'fx_susdcnh', 'fx_shkdcny'])]
           const body = await this.text(`https://hq.sinajs.cn/list=${codes.join(',')}`, signal)
-          const fx = parseSinaFxRate(body, 'USDCNH')
-          if (fx) this.lastUsdCnh = fx
+          this.recordFx(body)
           quotes.push(...parseSina(body, cnyFx, this.now()))
         } catch (error) {
           if (signal.aborted || !macroFx.length) throw error

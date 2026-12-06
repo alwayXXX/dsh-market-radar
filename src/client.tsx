@@ -3,7 +3,7 @@ import { RadarController } from './controller.ts'
 import { BENCHMARK_INSTRUMENTS, exportConfig, FX, GOLD, validateConfig } from './config.ts'
 import { PriceChart, Sparkline } from './chart.tsx'
 import { insertSnapshot } from './draft.ts'
-import { computeHoldingMetrics, displayZone, formatPercent, formatPrice, formatQuoteTime, quoteStatusText, quoteTooltip, snapshotText, STATUS_LABEL } from './snapshot.ts'
+import { computeHoldingMetrics, computePortfolioSummary, displayZone, formatPercent, formatPrice, formatQuoteTime, quoteStatusText, quoteTooltip, snapshotText, STATUS_LABEL } from './snapshot.ts'
 import type { InputActions, ClientContext } from './host-types.ts'
 import type { AlertKind, ChartRange, EconomicIndicator, EconomicIndicatorId, EconomicIndicatorsResult, Instrument, Market, MarketEvent, MarketEventPreview, MarketEventSource, MarketEventsResult, MarketImpact, PriceSeries, Quote, RadarApi, RadarConfig } from './types.ts'
 import styles from './styles.css'
@@ -115,9 +115,13 @@ function Rules({ radar, instrumentId }: { radar: RadarController; instrumentId?:
   const [kind, setKind] = useState<AlertKind>('above')
   const [value, setValue] = useState('')
   const [cooldown, setCooldown] = useState('15')
+  const [once, setOnce] = useState(false)
   const [error, setError] = useState('')
   const [notifyNote, setNotifyNote] = useState('')
   const selectedId = config.instruments.some(i => i.id === id) ? id : (config.instruments[0]?.id ?? '')
+  const isGoldSelected = selectedId === 'gold:XAU' || selectedId === 'gold:AU9999'
+  const effectiveKind = !isGoldSelected && (kind === 'spread_above' || kind === 'spread_below') ? 'above' : kind
+  const isSpreadKind = effectiveKind === 'spread_above' || effectiveKind === 'spread_below'
   const rules = config.alerts.filter(a => !instrumentId || a.instrumentId === selectedId)
   return <section className="mr-section"><h3>提醒规则</h3><p className="mr-muted">以最新有效报价判断；先建立基线，再在穿越阈值时提醒。隐藏模式下静音。</p>
     <div className="mr-setting-toggle"><label className="mr-switch"><input type="checkbox" checked={!!config.desktopNotify} disabled={state.busy} onChange={e => { void saveDesktopNotify(radar, e.target.checked, setNotifyNote) }}/><span><strong>触发时发送系统桌面通知</strong><small>隐藏模式下依旧静音；需系统允许桌面通知权限。</small></span></label></div>
@@ -125,19 +129,24 @@ function Rules({ radar, instrumentId }: { radar: RadarController; instrumentId?:
     <form onSubmit={e => {
       e.preventDefault(); setError('')
       if (!selectedId) return
-      if (!Number.isFinite(Number(value)) || Number(value) <= 0 || !Number.isInteger(Number(cooldown)) || Number(cooldown) < 1 || Number(cooldown) > 1440) { setError('请输入正数阈值及 1–1440 分钟冷却时间'); return }
-      void radar.save(c => c.alerts.push({ id: crypto.randomUUID(), instrumentId: selectedId, kind, value: Number(value), cooldownMinutes: Number(cooldown), enabled: true })).then(() => setValue('')).catch(() => {})
+      const num = Number(value), cool = Number(cooldown)
+      const validVal = isSpreadKind ? (Number.isFinite(num) && Math.abs(num) <= 1000) : (Number.isFinite(num) && num > 0)
+      if (!validVal || !Number.isInteger(cool) || cool < 1 || cool > 1440) { setError(isSpreadKind ? '请输入 -1000 至 1000 的价差阈值及 1–1440 分钟冷却' : '请输入正数阈值及 1–1440 分钟冷却时间'); return }
+      void radar.save(c => c.alerts.push({ id: crypto.randomUUID(), instrumentId: selectedId, kind: effectiveKind, value: num, cooldownMinutes: cool, enabled: true, ...(once ? { once: true } : {}) })).then(() => { setValue(''); setOnce(false) }).catch(() => {})
     }}>
       <label>标的<select value={selectedId} onChange={e => setId(e.target.value)}>{config.instruments.map(i => <option key={i.id} value={i.id}>{displayName(i, state.snapshot.quotes[i.id])} · {i.symbol}</option>)}</select></label>
-      <div className="mr-form-row"><label>条件<select value={kind} onChange={e => setKind(e.target.value as AlertKind)}><option value="above">价格高于或等于</option><option value="below">价格低于或等于</option><option value="move_up">当日涨幅达到</option><option value="move_down">当日跌幅达到</option><option value="move">当日涨跌幅绝对值达到</option></select></label><label>阈值{kind.startsWith('move') ? '（%）' : ''}<input type="number" min="0" step="any" value={value} onChange={e => setValue(e.target.value)} placeholder={kind.startsWith('move') ? '3' : '目标价格'} required/></label></div>
-      {kind.startsWith('move') && <p className="mr-muted">请输入正数；例如 3 表示{kind === 'move_up' ? '上涨 +3%' : kind === 'move_down' ? '下跌 -3%' : '上涨 +3% 或下跌 -3%'}。</p>}
+      <div className="mr-form-row"><label>条件<select value={effectiveKind} onChange={e => setKind(e.target.value as AlertKind)}><option value="above">价格高于或等于</option><option value="below">价格低于或等于</option><option value="move_up">当日涨幅达到</option><option value="move_down">当日跌幅达到</option><option value="move">当日涨跌幅绝对值达到</option>{isGoldSelected && <><option value="spread_above">沪金价差高于或等于（元/克）</option><option value="spread_below">沪金价差低于或等于（元/克）</option></>}</select></label><label>阈值{effectiveKind.startsWith('move') ? '（%）' : isSpreadKind ? '（元/克）' : ''}<input type="number" min={isSpreadKind ? undefined : '0'} step="any" value={value} onChange={e => setValue(e.target.value)} placeholder={effectiveKind.startsWith('move') ? '3' : isSpreadKind ? '5 或 -5' : '目标价格'} required/></label></div>
+      {effectiveKind.startsWith('move') && <p className="mr-muted">请输入正数；例如 3 表示{effectiveKind === 'move_up' ? '上涨 +3%' : effectiveKind === 'move_down' ? '下跌 -3%' : '上涨 +3% 或下跌 -3%'}。</p>}
       <label>冷却时间（分钟）<input type="number" min="1" max="1440" value={cooldown} onChange={e => setCooldown(e.target.value)} required/></label>
+      <label className="mr-switch"><input type="checkbox" checked={once} onChange={e => setOnce(e.target.checked)}/><span><strong>一次性提醒</strong><small>穿越触发一次后自动停用并保存，减少重复打扰。</small></span></label>
       <button className="mr-button mr-primary" disabled={state.busy || !selectedId || !value || !state.connected}>添加提醒</button>
     </form>
     {error && <p className="mr-error">{error}</p>}
     <div className="mr-rule-list">{rules.map(rule => {
       const inst = config.instruments.find(i => i.id === rule.instrumentId)
-      return <div className="mr-rule" key={rule.id}><label className="mr-switch"><input type="checkbox" checked={rule.enabled} disabled={state.busy} onChange={e => { const enabled = e.target.checked; void radar.save(c => { const target = c.alerts.find(a => a.id === rule.id); if (target) target.enabled = enabled }).catch(() => {}) }}/><span><strong>{inst ? displayName(inst, state.snapshot.quotes[rule.instrumentId]) : rule.instrumentId}</strong><small>{rule.kind === 'above' ? '价格 ≥' : rule.kind === 'below' ? '价格 ≤' : rule.kind === 'move_up' ? '当日涨幅 ≥' : rule.kind === 'move_down' ? '当日跌幅 ≥' : '|当日涨跌幅| ≥'} {rule.value}{rule.kind.startsWith('move') ? '%' : ''} · 冷却 {rule.cooldownMinutes} 分钟</small></span></label><IconButton icon="trash" label="删除提醒" disabled={state.busy} onClick={() => { void radar.save(c => { c.alerts = c.alerts.filter(a => a.id !== rule.id) }).catch(() => {}) }}/></div>
+      const label = rule.kind === 'above' ? '价格 ≥' : rule.kind === 'below' ? '价格 ≤' : rule.kind === 'move_up' ? '当日涨幅 ≥' : rule.kind === 'move_down' ? '当日跌幅 ≥' : rule.kind === 'spread_above' ? '沪金价差 ≥' : rule.kind === 'spread_below' ? '沪金价差 ≤' : '|当日涨跌幅| ≥'
+      const unit = rule.kind.startsWith('move') ? '%' : rule.kind.startsWith('spread_') ? ' 元/克' : ''
+      return <div className="mr-rule" key={rule.id}><label className="mr-switch"><input type="checkbox" checked={rule.enabled} disabled={state.busy} onChange={e => { const enabled = e.target.checked; void radar.save(c => { const target = c.alerts.find(a => a.id === rule.id); if (target) target.enabled = enabled }).catch(() => {}) }}/><span><strong>{inst ? displayName(inst, state.snapshot.quotes[rule.instrumentId]) : rule.instrumentId}</strong><small>{label} {rule.value}{unit} · 冷却 {rule.cooldownMinutes} 分钟{rule.once ? ' · 一次性' : ''}</small></span></label><IconButton icon="trash" label="删除提醒" disabled={state.busy} onClick={() => { void radar.save(c => { c.alerts = c.alerts.filter(a => a.id !== rule.id) }).catch(() => {}) }}/></div>
     })}{!rules.length && <p className="mr-empty-small">尚未设置提醒</p>}</div>
     {!instrumentId && state.snapshot.alerts.length > 0 && <><h3 className="mr-spaced">最近提醒</h3>{state.snapshot.alerts.some(a => !a.read) && <button className="mr-button" onClick={() => { void radar.acknowledgeAlerts(state.snapshot.alerts.filter(a => !a.read).map(a => a.id)) }}>标记已读</button>}{state.snapshot.alerts.map(a => <div className="mr-alert-item" key={a.id}><span>{!a.read && '未读 · '}{a.text}</span><small>{new Date(a.at).toLocaleTimeString('zh-CN', { hour12: false })}</small></div>)}</>}
   </section>
@@ -499,6 +508,28 @@ function InstrumentDetail({ radar, instrument, onBack, onRules }: { radar: Radar
     {preview && <SnapshotPreview radar={radar} preview={preview} onClose={() => setPreview('')}/>}
   </section>
 }
+function PortfolioCard({ radar }: { radar: RadarController }) {
+  const state = useRadar(radar)
+  const config = state.snapshot.config
+  if (!config.instruments.some(i => (i.costPrice ?? 0) > 0 && (i.shares ?? 0) > 0)) return null
+  const currency = config.portfolioCurrency ?? 'CNY'
+  const summary = computePortfolioSummary(config.instruments, state.snapshot.quotes, currency, state.snapshot.fxRates)
+  const hide = !!config.hideHoldings
+  return <details className="mr-portfolio"><summary><span>持仓总览（{currency}）{summary && summary.count > 0 ? ` · ${hide ? '****' : formatPercent(summary.totalReturnPercent)}` : ''}</span><Icon name="arrow" size={13}/></summary>
+    <div className="mr-portfolio-body">
+      <div className="mr-portfolio-top"><span className="mr-muted">折算币种</span><div className="mr-event-switcher">{(['CNY', 'USD'] as const).map(c => <button key={c} type="button" className={currency === c ? 'mr-selected' : ''} disabled={state.busy} onClick={() => { void radar.save(cfg => { cfg.portfolioCurrency = c }).catch(() => {}) }}>{c}</button>)}</div></div>
+      {summary && summary.count > 0 && <div className="mr-holdings-grid">
+        <div><span>估算总市值</span><strong>{hide ? '****' : `${formatPrice(summary.totalMarketValue)} ${currency}`}</strong></div>
+        <div><span>累计浮盈</span><strong className={hide ? undefined : summary.totalPnl >= 0 ? 'mr-up' : 'mr-down'}>{hide ? '****' : `${summary.totalPnl >= 0 ? '+' : ''}${formatPrice(summary.totalPnl)} ${currency}`}</strong></div>
+        <div><span>总收益率</span><strong className={hide ? undefined : summary.totalReturnPercent >= 0 ? 'mr-up' : 'mr-down'}>{hide ? '****' : formatPercent(summary.totalReturnPercent)}</strong></div>
+        <div><span>当日盈亏</span><strong className={hide || summary.dayPnl === null ? undefined : summary.dayPnl >= 0 ? 'mr-up' : 'mr-down'}>{hide ? '****' : summary.dayPnl === null ? '—' : `${summary.dayPnl >= 0 ? '+' : ''}${formatPrice(summary.dayPnl)} ${currency}`}</strong></div>
+      </div>}
+      {summary && summary.marketWeights.length > 0 && <div className="mr-portfolio-weights">{summary.marketWeights.map(w => <span key={w.market}>{MARKET_LABEL[w.market]} {w.weightPercent.toFixed(1)}%</span>)}</div>}
+      {summary && summary.skippedCount > 0 && <p className="mr-muted">有 {summary.skippedCount} 只持仓尚缺参考汇率暂未计入。</p>}
+      <p className="mr-portfolio-note">按参考实时汇率折算，非银行实际结售汇价格。</p>
+    </div>
+  </details>
+}
 function Dashboard({ radar }: { radar: RadarController }) {
   const state = useRadar(radar)
   const [tab, setTab] = useState<'all' | Market>('all')
@@ -537,6 +568,7 @@ function Dashboard({ radar }: { radar: RadarController }) {
       {state.notice && <div className="mr-success" role="status">{state.notice}</div>}
       <div className="mr-panel-scroll">
         {page === 'add' ? <AddInstrument radar={radar} done={() => { setPage('list'); setSelected(null) }}/> : page === 'settings' ? <Settings radar={radar}/> : page === 'rules' ? <Rules key={rulesFor.current ?? 'all'} radar={radar} instrumentId={rulesFor.current}/> : instrument ? <InstrumentDetail key={instrument.id} radar={radar} instrument={instrument} onBack={() => setSelected(null)} onRules={() => { rulesFor.current = instrument.id; setPage('rules') }}/> : <>
+          <PortfolioCard radar={radar}/>
           <div className="mr-list-toolbar"><div className="mr-market-tabs" role="tablist" aria-label="市场筛选">{(['all', 'gold', 'cn', 'hk', 'us', 'fx'] as const).map(id => <button role="tab" aria-selected={tab === id} key={id} className={tab === id ? 'mr-selected' : ''} onClick={() => setTab(id)}>{id === 'all' ? '全部' : MARKET_LABEL[id]}</button>)}</div><IconButton icon="plus" label="添加自选" onClick={() => setPage('add')}/></div>
           <div className="mr-list-columns"><span>标的 / 代码</span><span>价格 / 涨跌幅</span></div>
           <div className="mr-watchlist">{list.map(i => {

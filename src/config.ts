@@ -86,11 +86,17 @@ export function validateConfig(raw: unknown): RadarConfig {
   if (!Array.isArray(raw.pinned) || raw.pinned.length > 3 || raw.pinned.some(v => typeof v !== 'string' || !ids.has(v)) || new Set(raw.pinned).size !== raw.pinned.length) throw new Error('行情条最多固定三个已有标的')
   if (!Array.isArray(raw.alerts) || raw.alerts.length > 200) throw new Error('提醒规则格式无效')
   const alerts: AlertRule[] = raw.alerts.map(v => {
-    if (!record(v) || typeof v.id !== 'string' || !/^[\w-]{1,80}$/.test(v.id) || typeof v.instrumentId !== 'string' || !ids.has(v.instrumentId) || !['above', 'below', 'move', 'move_up', 'move_down'].includes(v.kind as string) || typeof v.value !== 'number' || !Number.isFinite(v.value) || v.value <= 0 || typeof v.enabled !== 'boolean' || typeof v.cooldownMinutes !== 'number' || !Number.isInteger(v.cooldownMinutes) || v.cooldownMinutes < 1 || v.cooldownMinutes > 1440) throw new Error('提醒规则无效：阈值须为正数，冷却为 1–1440 分钟')
-    return { id: v.id, instrumentId: v.instrumentId, kind: v.kind as AlertRule['kind'], value: v.value, enabled: v.enabled, cooldownMinutes: v.cooldownMinutes }
+    if (!record(v) || typeof v.id !== 'string' || !/^[\w-]{1,80}$/.test(v.id) || typeof v.instrumentId !== 'string' || !ids.has(v.instrumentId) || !['above', 'below', 'move', 'move_up', 'move_down', 'spread_above', 'spread_below'].includes(v.kind as string) || typeof v.value !== 'number' || !Number.isFinite(v.value) || typeof v.enabled !== 'boolean' || typeof v.cooldownMinutes !== 'number' || !Number.isInteger(v.cooldownMinutes) || v.cooldownMinutes < 1 || v.cooldownMinutes > 1440 || (v.once !== undefined && typeof v.once !== 'boolean')) throw new Error('提醒规则无效：阈值格式错误，冷却为 1–1440 分钟')
+    const spreadKind = v.kind === 'spread_above' || v.kind === 'spread_below'
+    if (spreadKind) {
+      if (v.instrumentId !== 'gold:AU9999' && v.instrumentId !== 'gold:XAU') throw new Error('黄金价差提醒仅支持 XAU 或 AU9999')
+      if (Math.abs(v.value) > 1000) throw new Error('黄金价差阈值绝对值须不超过 1000')
+    } else if (v.value <= 0) throw new Error('提醒规则无效：阈值须为正数，冷却为 1–1440 分钟')
+    return { id: v.id, instrumentId: v.instrumentId, kind: v.kind as AlertRule['kind'], value: v.value, enabled: v.enabled, cooldownMinutes: v.cooldownMinutes, ...(typeof v.once === 'boolean' ? { once: v.once } : {}) }
   })
   if (new Set(alerts.map(a => a.id)).size !== alerts.length) throw new Error('提醒规则 ID 重复')
   if (typeof raw.hidden !== 'boolean' || !['red-up', 'green-up'].includes(raw.colorMode as string)) throw new Error('显示设置无效')
+  if (raw.portfolioCurrency !== undefined && raw.portfolioCurrency !== 'CNY' && raw.portfolioCurrency !== 'USD') throw new Error('显示设置无效')
   for (const key of ['minimalBar', 'hideHoldings', 'desktopNotify', 'showSparklines'] as const) {
     if (raw[key] !== undefined && typeof raw[key] !== 'boolean') throw new Error('显示设置无效')
   }
@@ -106,6 +112,7 @@ export function validateConfig(raw: unknown): RadarConfig {
     ...(typeof raw.hideHoldings === 'boolean' ? { hideHoldings: raw.hideHoldings } : {}),
     ...(typeof raw.desktopNotify === 'boolean' ? { desktopNotify: raw.desktopNotify } : {}),
     ...(typeof raw.showSparklines === 'boolean' ? { showSparklines: raw.showSparklines } : {}),
+    ...(raw.portfolioCurrency === 'CNY' || raw.portfolioCurrency === 'USD' ? { portfolioCurrency: raw.portfolioCurrency } : {}),
   }
 }
 export function exportConfig(config: RadarConfig): string {

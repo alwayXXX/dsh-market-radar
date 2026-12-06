@@ -195,6 +195,15 @@ body[data-ds-dark-theme] .mr-tag-fx, [data-theme="dark"] .mr-tag-fx { color:#7ec
 .mr-spread-card { display:flex; flex-direction:column; gap:3px; margin:12px 0 0; padding:9px 11px; border:1px solid var(--mr-line); border-radius:7px; background:var(--mr-soft); font-size:11px; }
 .mr-spread-card span { color:var(--mr-muted); font-size:10px; }
 .mr-holdings { margin:12px 0; border:1px solid var(--mr-line); border-radius:8px; }
+.mr-portfolio { margin:14px 18px 2px; border:1px solid var(--mr-line); border-radius:8px; }
+.mr-portfolio summary { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:9px 12px; list-style:none; cursor:pointer; font-weight:600; font-size:11px; }
+.mr-portfolio summary::-webkit-details-marker { display:none; }
+.mr-portfolio[open] summary svg { transform:rotate(90deg); }
+.mr-portfolio-body { padding:0 12px 10px; display:flex; flex-direction:column; gap:8px; }
+.mr-portfolio-top { display:flex; align-items:center; justify-content:space-between; }
+.mr-portfolio-top .mr-muted { margin:0; }
+.mr-portfolio-weights { display:flex; flex-wrap:wrap; gap:8px; font-size:10px; color:var(--mr-muted); }
+.mr-portfolio-note { font-size:10px; color:var(--mr-muted); }
 .mr-holdings summary { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:36px; padding:8px 12px; border-radius:7px; list-style:none; cursor:pointer; font-weight:600; }
 .mr-holdings summary::-webkit-details-marker { display:none; }
 .mr-holdings summary:hover { background:var(--mr-soft); }
