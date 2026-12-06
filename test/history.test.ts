@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { defaultConfig, instrumentFor } from '../src/config.ts'
 import { RadarEngine } from '../src/engine.ts'
 import { sourceTime } from '../src/market-time.ts'
-import { parseSgeDaily, parseSinaFxDaily, parseSinaGoldDaily, parseTencentDaily, parseTencentFiveDay, parseTencentUsDaily, parseYahooSeries, PublicMarketProvider, selectDailyRange, yahooSymbol, type MarketProvider } from '../src/providers.ts'
+import { parseSgeDaily, parseSinaFallbackQuotes, parseSinaFxDaily, parseSinaGoldDaily, parseTencentDaily, parseTencentFiveDay, parseTencentUsDaily, parseYahooSeries, PublicMarketProvider, selectDailyRange, sinaFallbackCode, yahooSymbol, type MarketProvider } from '../src/providers.ts'
 import type { ConfigStore } from '../src/storage.ts'
 
 const cn = instrumentFor('cn', 'sh600519')
@@ -323,4 +323,55 @@ test('DXY and US10Y quotes/series/history parse Yahoo Chicago & NY charts and fa
   const fallbackQs = await provider.quotes([fxList[1]], AbortSignal.timeout(5000))
   assert.equal(fallbackQs[0].price, 104.9478)
   assert.equal(fallbackQs[0].source, '新浪财经（备用源）')
+})
+
+test('CN/HK/US quotes auto-failover from Tencent to Sina and engine records source diagnostics', async t => {
+  const brkb = instrumentFor('us', 'BRK.B')
+  const inx = instrumentFor('us', '.INX')
+  const hkStock = instrumentFor('hk', '00700')
+  assert.equal(sinaFallbackCode(brkb), 'gb_brk$b')
+  assert.equal(sinaFallbackCode(inx), 'gb_inx')
+
+  let primaryDown = true
+  const sinaFallbackBody = [
+    'var hq_str_sh600519="贵州茅台,1489,1485,1513,' + Array(26).fill('0').join(',') + ',2026-12-04,15:00:00";',
+    'var hq_str_hk00700="TENCENT,腾讯控股,339,341,346,334,334.6,' + Array(10).fill('0').join(',') + ',2026/12/04,16:08";',
+    'var hq_str_gb_brk$b="伯克希尔B,581.95,1.3,2026-12-05 09:16:07,' + Array(22).fill('0').join(',') + ',574.46";',
+  ].join('\n')
+  const parsed = parseSinaFallbackQuotes(sinaFallbackBody, [cn, hkStock, brkb], at('20261204150000'))
+  assert.deepEqual(parsed.map(q => [q.instrument.id, q.price, q.source]), [
+    ['cn:sh600519', 1513, '新浪财经（备用源）'],
+    ['hk:hk00700', 334.6, '新浪财经（备用源）'],
+    ['us:BRK.B', 581.95, '新浪财经（备用源）'],
+  ])
+
+  const provider = new PublicMarketProvider(async input => {
+    const url = String(input)
+    if (url.includes('qt.gtimg.cn')) {
+      if (primaryDown) return new Response('upstream error', { status: 503 })
+      return new Response('v_sh600519="1~贵州茅台~600519~1515~1485~' + Array(25).fill('0').join('~') + '~20261204150000~0~0~0";')
+    }
+    if (url.includes('hq.sinajs.cn')) return new Response(sinaFallbackBody)
+    throw new Error('unexpected ' + url)
+  }, () => at('20261204150000'))
+
+  const cfg = defaultConfig()
+  cfg.instruments = [cn, hkStock, brkb]
+  cfg.pinned = [cn.id]
+  const engine = new RadarEngine({ async load() { return { config: cfg } }, async save() {} }, provider, () => at('20261204150000'))
+  t.after(() => engine.dispose())
+
+  const snap1 = await engine.refresh(true)
+  assert.equal(snap1.quotes[cn.id].price, 1513)
+  assert.equal(snap1.quotes[hkStock.id].price, 334.6)
+  assert.equal(snap1.quotes[brkb.id].price, 581.95)
+  const cnDiag1 = snap1.diagnostics?.find(d => d.market === 'cn')
+  assert.equal(cnDiag1?.fallbackCount, 1)
+  assert.equal(cnDiag1?.consecutiveFailures, 0)
+  assert.equal(cnDiag1?.activeSource, '新浪财经（备用源）')
+
+  primaryDown = false
+  const snap2 = await engine.refresh(true)
+  assert.equal(snap2.diagnostics?.find(d => d.market === 'cn')?.activeSource, '腾讯财经')
+  assert.equal(snap2.diagnostics?.find(d => d.market === 'cn')?.fallbackCount, 1)
 })

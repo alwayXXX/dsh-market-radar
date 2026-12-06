@@ -1,6 +1,7 @@
 export type Market = 'gold' | 'cn' | 'hk' | 'us' | 'fx'
 export type QuoteStatus = 'live' | 'closed' | 'delayed' | 'error' | 'unknown'
 export type MarketSession = 'regular' | 'pre' | 'after' | 'closed'
+export type ClosedReason = 'holiday' | 'half-day' | 'regular'
 export type ChartRange = '1d' | '5d' | '1m' | '6m' | 'ytd' | '1y' | '5y' | 'max'
 export type SeriesGranularity = 'minute' | 'five-minute' | 'daily' | 'sampled'
 export interface Instrument {
@@ -24,6 +25,7 @@ export interface Quote {
   receivedAt: string
   status: QuoteStatus
   session?: MarketSession
+  closedReason?: ClosedReason
   error?: string
 }
 export interface GoldSpread {
@@ -131,6 +133,15 @@ export interface RadarConfig {
   showSparklines?: boolean
   portfolioCurrency?: PortfolioCurrency
 }
+export interface SourceDiagnostic {
+  market: Market
+  activeSource: string
+  lastOkAt: string | null
+  consecutiveFailures: number
+  fallbackCount: number
+  lastFallbackAt: string | null
+  lastError?: string
+}
 export interface RadarSnapshot {
   config: RadarConfig
   quotes: Record<string, Quote>
@@ -140,6 +151,7 @@ export interface RadarSnapshot {
   goldSpread?: GoldSpread
   fxRates?: FxRates
   sparklines?: Record<string, number[]>
+  diagnostics?: SourceDiagnostic[]
   updatedAt: string
   errors?: Record<string, string>
   storageError?: string

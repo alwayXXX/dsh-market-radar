@@ -3,9 +3,13 @@ export const TROY_OUNCE_GRAMS = 31.1034768
 const MARKET_TEXT: Record<Market, string> = { gold: '黄金', cn: 'A股', hk: '港股', us: '美股', fx: '汇率' }
 export const STATUS_LABEL = { live: '最新报价', closed: '常规休市时段', delayed: '报价已延迟', error: '连接失败', unknown: '状态未知' }
 export function quoteStatusText(quote: Quote): string {
-  if (quote.instrument.market === 'us' && quote.status === 'closed') {
-    if (quote.session === 'pre') return '盘前时段（昨收价）'
-    if (quote.session === 'after') return '盘后时段（收盘价）'
+  if (quote.status === 'closed') {
+    if (quote.closedReason === 'holiday') return '节假日休市'
+    if (quote.closedReason === 'half-day') return '半日提前休市'
+    if (quote.instrument.market === 'us') {
+      if (quote.session === 'pre') return '盘前时段（昨收价）'
+      if (quote.session === 'after') return '盘后时段（收盘价）'
+    }
   }
   return STATUS_LABEL[quote.status]
 }

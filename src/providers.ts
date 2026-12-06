@@ -1,10 +1,71 @@
-import { quoteStatus, sourceTime, usSession, zonedParts } from './market-time.ts'
+import { closedReason, quoteStatus, sourceTime, usSession, zonedParts } from './market-time.ts'
 import { instrumentFor } from './config.ts'
 import type { ChartRange, Instrument, Market, PricePoint, PriceSeries, Quote, SeriesGranularity } from './types.ts'
 
 export const NETWORK_DOMAINS = ['qt.gtimg.cn', 'web.ifzq.gtimg.cn', 'hq.sinajs.cn', 'stock2.finance.sina.com.cn', 'vip.stock.finance.sina.com.cn', 'query1.finance.yahoo.com', 'www.sge.com.cn']
 const numeric = (raw: string | undefined): number | null => raw?.trim() && Number.isFinite(Number(raw)) ? Number(raw) : null
 const positive = (raw: string | undefined): number | null => { const n = numeric(raw); return n !== null && n > 0 ? n : null }
+function buildQuote(instrument: Instrument, price: number, previousClose: number | null, source: string, asOf: string | null, now: number): Quote {
+  const status = quoteStatus(instrument, asOf, now)
+  const reason = status === 'closed' ? closedReason(instrument, now) : null
+  const change = previousClose === null ? null : price - previousClose
+  return {
+    instrument,
+    price,
+    previousClose,
+    change,
+    changePercent: change === null ? null : change / previousClose! * 100,
+    source,
+    asOf,
+    receivedAt: new Date(now).toISOString(),
+    status,
+    ...(reason && reason !== 'regular' ? { closedReason: reason } : {}),
+    ...(instrument.market === 'us' ? { session: usSession(now) } : {}),
+  }
+}
+export function sinaFallbackCode(i: Instrument): string {
+  if (i.market === 'us') return `gb_${i.symbol.replace(/^\./, '').replace(/\./g, '$').toLowerCase()}`
+  return i.symbol
+}
+export function parseSinaFallbackQuotes(body: string, instruments: Instrument[], now = Date.now()): Quote[] {
+  const rows = new Map<string, string[]>()
+  for (const m of body.matchAll(/\bvar\s+hq_str_([A-Za-z0-9_$]+)="([^"\r\n]*)"\s*;/g)) rows.set(m[1], m[2].split(','))
+  return instruments.flatMap(i => {
+    const f = rows.get(sinaFallbackCode(i))
+    if (!f) return []
+    if (i.market === 'cn') {
+      if (f.length < 32 || !f[0]?.trim()) return []
+      const price = positive(f[3])
+      if (price === null) return []
+      const instrument: Instrument = { ...i, name: f[0].replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80) }
+      return [buildQuote(instrument, price, positive(f[2]), '新浪财经（备用源）', sourceTime(`${f[30]} ${f[31]}`, 'Asia/Shanghai'), now)]
+    }
+    if (i.market === 'hk') {
+      if (f.length < 19) return []
+      const price = positive(f[6])
+      if (price === null) return []
+      const rawName = (f[1] || f[0] || i.name).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80)
+      const timeRaw = f[18]?.length === 5 ? `${f[18]}:00` : f[18]
+      return [buildQuote({ ...i, name: rawName }, price, positive(f[3]), '新浪财经（备用源）', sourceTime(`${f[17]} ${timeRaw}`, 'Asia/Shanghai'), now)]
+    }
+    if (i.market === 'us') {
+      if (f.length < 27 || !f[0]?.trim()) return []
+      const price = positive(f[1])
+      if (price === null) return []
+      return [buildQuote({ ...i, name: f[0].replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80) }, price, positive(f[26]), '新浪财经（备用源）', sourceTime(f[3], 'Asia/Shanghai'), now)]
+    }
+    return []
+  })
+}
+export function parseTencentUsdcnyFallback(body: string, i: Instrument, now = Date.now()): Quote | null {
+  const m = /\bv_whUSDCNY="([^"\r\n]*)"\s*;/.exec(body)
+  if (!m) return null
+  const f = m[1].split('~')
+  if (f.length < 7) return null
+  const price = positive(f[3])
+  if (price === null) return null
+  return buildQuote(i, price, positive(f[6]), '腾讯财经（备用源）', sourceTime(f[5], 'Asia/Shanghai'), now)
+}
 export function tencentCode(i: Instrument): string {
   return i.market === 'us' ? `us${i.symbol}` : i.market === 'fx' ? `wh${i.symbol}` : i.symbol
 }
@@ -338,6 +399,12 @@ export class PublicMarketProvider implements MarketProvider {
           this.recordFx(body)
           quotes.push(...parseSina(body, cnyFx, this.now()))
         } catch (error) {
+          const usdcny = cnyFx.find(i => i.symbol === 'USDCNY')
+          if (!signal.aborted && usdcny) {
+            const fbBody = await this.text('https://qt.gtimg.cn/q=whUSDCNY', signal).catch(() => '')
+            const fbQuote = fbBody ? parseTencentUsdcnyFallback(fbBody, usdcny, this.now()) : null
+            if (fbQuote) { quotes.push(fbQuote); if (macroFx.length) firstError ??= error; return quotes }
+          }
           if (signal.aborted || !macroFx.length) throw error
           firstError ??= error
         }
@@ -367,9 +434,20 @@ export class PublicMarketProvider implements MarketProvider {
       return quotes
     }
     const query = instruments.map(tencentCode).join(',')
-    const body = await this.text(`https://qt.gtimg.cn/q=${query}`, signal)
-    if (market === 'us') for (const [sym, qualified] of extractTencentUsCodes(body)) this.usQualified.set(sym, qualified)
-    return parseTencent(body, instruments, this.now())
+    try {
+      const body = await this.text(`https://qt.gtimg.cn/q=${query}`, signal)
+      if (market === 'us') for (const [sym, qualified] of extractTencentUsCodes(body)) this.usQualified.set(sym, qualified)
+      const parsed = parseTencent(body, instruments, this.now())
+      if (parsed.length) return parsed
+      throw new Error('主行情源未返回有效报价')
+    } catch (error) {
+      if (signal.aborted || !['cn', 'hk', 'us'].includes(market)) throw error
+      const fbCodes = instruments.map(sinaFallbackCode).join(',')
+      const fbBody = await this.text(`https://hq.sinajs.cn/list=${fbCodes}`, signal).catch(() => '')
+      const fallback = fbBody ? parseSinaFallbackQuotes(fbBody, instruments, this.now()) : []
+      if (fallback.length) return fallback
+      throw error
+    }
   }
   async series(i: Instrument, signal: AbortSignal): Promise<PricePoint[]> {
     if (i.market === 'gold') {

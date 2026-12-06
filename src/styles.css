@@ -204,6 +204,9 @@ body[data-ds-dark-theme] .mr-tag-fx, [data-theme="dark"] .mr-tag-fx { color:#7ec
 .mr-portfolio-top .mr-muted { margin:0; }
 .mr-portfolio-weights { display:flex; flex-wrap:wrap; gap:8px; font-size:10px; color:var(--mr-muted); }
 .mr-portfolio-note { font-size:10px; color:var(--mr-muted); }
+.mr-diag-row { display:flex; flex-direction:column; gap:2px; padding:6px 0; border-top:1px solid var(--mr-line); font-size:10px; }
+.mr-diag-row:first-child { border-top:0; }
+.mr-diag-row span { color:var(--mr-muted); }
 .mr-holdings summary { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:36px; padding:8px 12px; border-radius:7px; list-style:none; cursor:pointer; font-weight:600; }
 .mr-holdings summary::-webkit-details-marker { display:none; }
 .mr-holdings summary:hover { background:var(--mr-soft); }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { defaultConfig, instrumentFor, validateConfig } from '../src/config.ts'
-import { sourceTime, quoteStatus, scheduledClosed, usSession } from '../src/market-time.ts'
+import { closedReason, sourceTime, quoteStatus, scheduledClosed, usSession } from '../src/market-time.ts'
 import { parseTencent, parseSina, parseSinaFxRate, parseGoldSeries, parseTencentSeries, PublicMarketProvider, sanitizePoints } from '../src/providers.ts'
 import { AlertEngine } from '../src/alerts.ts'
 import { RadarEngine } from '../src/engine.ts'
@@ -602,4 +602,30 @@ test('one-shot alerts persist disabled state on trigger and gold spread threshol
   const liveXau = quote(3670, clock, xau)
   const staleAu = { ...quote(840, clock - 200_000, au), status: 'delayed' as const }
   assert.equal(alerts.evaluate([{ id: 's', instrumentId: au.id, kind: 'spread_below', value: -5, enabled: true, cooldownMinutes: 1 }], { [xau.id]: liveXau, [au.id]: staleAu }, clock, false, computeGoldSpread(liveXau, staleAu, 7.2)).length, 0, 'stale gold leg never fires spread alert')
+})
+
+test('exchange holiday and half-day calendars label closed reasons accurately and fall back outside covered years', () => {
+  const hkStock = instrumentFor('hk', '00700')
+  // CN National Day 2026-10-01 10:00 CST (Thu)
+  const cnHoliday = Date.parse('2026-10-01T02:00:00Z')
+  assert.equal(scheduledClosed(cn, cnHoliday), true)
+  assert.equal(closedReason(cn, cnHoliday), 'holiday')
+  assert.equal(quoteStatusText({ ...quote(1500, cnHoliday, cn), status: 'closed', closedReason: closedReason(cn, cnHoliday) ?? undefined }), '节假日休市')
+
+  // HK 2026-02-16 LNY Eve half-day: 11:30 HKT open, 12:05 HKT early close
+  assert.equal(scheduledClosed(hkStock, Date.parse('2026-02-16T03:30:00Z')), false)
+  const hkHalf = Date.parse('2026-02-16T04:05:00Z')
+  assert.equal(closedReason(hkStock, hkHalf), 'half-day')
+  assert.equal(quoteStatusText({ ...quote(340, hkHalf, hkStock), status: 'closed', closedReason: 'half-day' }), '半日提前休市')
+
+  // US 2026 Thanksgiving & Black Friday 13:00 ET early close
+  const usThanks = Date.parse('2026-11-26T15:00:00Z')
+  assert.equal(closedReason(us, usThanks), 'holiday')
+  assert.equal(closedReason(us, Date.parse('2026-11-27T17:30:00Z')), null)
+  const usHalf = Date.parse('2026-11-27T18:15:00Z')
+  assert.equal(closedReason(us, usHalf), 'half-day')
+  assert.equal(quoteStatusText({ ...quote(200, usHalf, us), status: 'closed', session: 'regular', closedReason: 'half-day' }), '半日提前休市')
+
+  // Unlisted year 2030 falls back smoothly to weekday schedule
+  assert.equal(scheduledClosed(cn, Date.parse('2030-06-19T02:00:00Z')), false)
 })

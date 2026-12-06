@@ -67,7 +67,7 @@
 | 美股及黄金市场事件 | 美联储（`www.federalreserve.gov`）、美国劳工统计局（`www.bls.gov`）、纽约联储（`www.newyorkfed.org`） |
 | 美国经济数据 | 美国劳工统计局公开 API（`api.bls.gov`） |
 
-- **刷新与时段**：看板打开或有提醒规则启用时通常每 15 秒刷新一次，其余时间每 60 秒刷新一次；过期报价不触发提醒。`XAU` 遵循美东冬夏令时与每日 17:00–18:00 休市窗口，美股盘前（04:00–09:30 ET）与盘后（16:00–20:00 ET）显示对应时段标签。
+- **刷新与时段**：看板打开或有提醒规则启用时通常每 15 秒刷新一次，其余时间每 60 秒刷新一次；过期报价不触发提醒。内置 A 股（2026）、港股（2026–2027 含半日市）与美股（2026–2027 含 13:00 ET 提前收市）官方节假日日历（直接标注「节假日休市」或「半日提前休市」，未收录年份自动回退周历），支持 A 股/港股/美股报价主源异常时自动切至新浪财经备用源，并在「设置 -> 连接与数据源诊断」中展示切源与故障状态。
 - **本地与隐私**：行情与宏观数据由本机 DSH 宿主直连官方/公开接口，无需 API Key。自选、持仓与提醒保存在本机当前 profile；AI 解读与只读工具仅在用户主动触发或对话调用时传输行情上下文。
 
 ## 卸载与免责声明
@@ -84,7 +84,7 @@ DSH Market Radar brings gold, China A-share, Hong Kong stock, US stock, and RMB 
 
 ### Key Capabilities
 - **Multi-market watchlist & Macro anchors**: Track gold (`XAU`, `AU9999`), China A-shares (`sh`/`sz`/`bj`), HK stocks and indices (`00700`, `HSI`, `HSTECH`, `HSCEI`), US equities/ETFs/indices (`AAPL`, `VOO`, `BRK.B`, `.INX`, `.DJI`, `.IXIC`, `.NDX`), RMB FX (`USDCNH`, `USDCNY`), and global macro anchors (`DXY` US Dollar Index, `US10Y` 10Y US Treasury Yield). Gold details show live domestic/international spread (`Au99.99` vs `XAU` converted via `USD/CNH`).
-- **Resilient charts, benchmark overlay & sparklines**: View 1D–Max charts, overlay a `0%`-indexed benchmark curve (`Δ%` excess return across shared timeframes), toggle zero-request watchlist sparklines, inspect US pre-market/after-hours labels, and fall back to Tencent adjusted daily bars when Yahoo Finance fails.
+- **Resilient charts, benchmark overlay & sparklines**: View 1D–Max charts, overlay a `0%`-indexed benchmark curve (`Δ%` excess return across shared timeframes), toggle zero-request watchlist sparklines, inspect official exchange holiday/half-day statuses and auto-failover source diagnostics in Settings, and fall back seamlessly across Tencent/Sina/Yahoo sources.
 - **Holdings, portfolio FX summary & alerts**: Enter cost basis and shares per instrument, view multi-currency **Portfolio Overview** converted via live `USD/CNH` and `HKD/CNY` (`CNY`/`USD`), toggle **Hide holdings** or **Minimal bottom bar**, and configure one-shot or gold domestic/international spread (`±CNY/g`) threshold alerts alongside desktop notifications (`Ctrl/Cmd+Shift+F9` hides and mutes).
 - **DSH AI integration**: Exposes a read-only `market_radar_query` agent tool (respecting `hideHoldings`) in addition to manual editable chat draft snapshots and on-demand NBS/Fed/BLS event and macro previews.
 

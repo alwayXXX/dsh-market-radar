@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { AlertEngine } from './alerts.ts'
 import { BENCHMARK_INSTRUMENTS, defaultConfig, instrumentFor, validateConfig } from './config.ts'
-import { quoteStatus, usSession } from './market-time.ts'
+import { closedReason, quoteStatus, usSession } from './market-time.ts'
 import { MarketEventFeed } from './market-events.ts'
 import { MarketEventPreviewer, type EventLlm } from './market-event-preview.ts'
 import { EconomicIndicatorsFeed } from './economic-indicators.ts'
 import { PublicMarketProvider, sampledSeries, sanitizePoints, type MarketProvider } from './providers.ts'
 import { computeGoldSpread } from './snapshot.ts'
 import type { ConfigStore } from './storage.ts'
-import type { ChartRange, EconomicIndicatorId, Instrument, Market, PricePoint, PriceSeries, Quote, RadarConfig, RadarSnapshot } from './types.ts'
+import type { ChartRange, EconomicIndicatorId, Instrument, Market, PricePoint, PriceSeries, Quote, RadarConfig, RadarSnapshot, SourceDiagnostic } from './types.ts'
 
 export class RadarEngine {
   private state: RadarSnapshot = { config: defaultConfig(), quotes: {}, alerts: [], alertsRevision: 0, alertsEpoch: randomUUID(), errors: {}, updatedAt: new Date(0).toISOString() }
@@ -18,6 +18,7 @@ export class RadarEngine {
   private seriesPending = new Map<string, Promise<PriceSeries>>()
   private clients = new Map<string, number>()
   private failures = new Map<Market, { count: number; next: number }>()
+  private diagnostics = new Map<Market, SourceDiagnostic>()
   private timer?: ReturnType<typeof setTimeout>
   private controller = new AbortController()
   private marketEventFeed = new MarketEventFeed(this.controller.signal)
@@ -57,7 +58,12 @@ export class RadarEngine {
     const now = this.now()
     const copy = structuredClone(this.state)
     for (const q of Object.values(copy.quotes)) {
-      if (q.status !== 'error') q.status = quoteStatus(q.instrument, q.asOf, now)
+      if (q.status !== 'error') {
+        q.status = quoteStatus(q.instrument, q.asOf, now)
+        const reason = q.status === 'closed' ? closedReason(q.instrument, now) : null
+        if (reason && reason !== 'regular') q.closedReason = reason
+        else delete q.closedReason
+      }
       if (q.instrument.market === 'us') q.session = usSession(now)
     }
     const fxRates = this.provider.getFxRates?.()
@@ -87,6 +93,7 @@ export class RadarEngine {
       }
     }
     if (Object.keys(sparklines).length) copy.sparklines = sparklines
+    if (this.diagnostics.size) copy.diagnostics = [...this.diagnostics.values()]
     return copy
   }
   async save(raw: RadarConfig): Promise<RadarSnapshot> {
@@ -238,11 +245,32 @@ export class RadarEngine {
         for (const i of group) if (current.has(i.id) && !received.has(i.id)) this.markError(i.id, '该标的暂无有效报价')
         if (!quotes.length) throw new Error('行情源未返回有效报价')
         this.failures.delete(market)
+        const prev = this.diagnostics.get(market)
+        const usedFallback = quotes.some(q => q.source.includes('备用源'))
+        this.diagnostics.set(market, {
+          market,
+          activeSource: quotes[0].source,
+          lastOkAt: new Date(this.now()).toISOString(),
+          consecutiveFailures: 0,
+          fallbackCount: (prev?.fallbackCount ?? 0) + (usedFallback ? 1 : 0),
+          lastFallbackAt: usedFallback ? new Date(this.now()).toISOString() : (prev?.lastFallbackAt ?? null),
+        })
       } catch (e) {
         if (this.disposed) return
+        const msg = e instanceof Error ? e.message : '连接失败'
         const count = Math.min((this.failures.get(market)?.count ?? 0) + 1, 5)
         this.failures.set(market, { count, next: this.now() + Math.min(15_000 * 2 ** count, 300_000) })
-        for (const i of group) this.markError(i.id, e instanceof Error ? e.message : '连接失败')
+        const prev = this.diagnostics.get(market)
+        this.diagnostics.set(market, {
+          market,
+          activeSource: prev?.activeSource ?? '—',
+          lastOkAt: prev?.lastOkAt ?? null,
+          consecutiveFailures: (prev?.consecutiveFailures ?? 0) + 1,
+          fallbackCount: prev?.fallbackCount ?? 0,
+          lastFallbackAt: prev?.lastFallbackAt ?? null,
+          lastError: msg.slice(0, 100),
+        })
+        for (const i of group) this.markError(i.id, msg)
       }
     }))
     if (!this.disposed && this.provider.fetchFxRates) {
