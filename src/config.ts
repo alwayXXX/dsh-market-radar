@@ -56,6 +56,13 @@ export function defaultConfig(): RadarConfig {
   const instruments = [...GOLD.map(i => ({ ...i })), cn, us]
   return { version: 1, revision: 0, instruments, pinned: [GOLD[0].id, cn.id, us.id], alerts: [], hidden: false, colorMode: 'red-up' }
 }
+export const BENCHMARK_INSTRUMENTS: Instrument[] = [
+  { ...instrumentFor('cn', 'sh000001'), name: '上证指数', unit: '点' },
+  { ...instrumentFor('hk', 'HSI'), name: '恒生指数', unit: '点' },
+  { ...instrumentFor('us', '.INX'), name: '标普500', unit: '点' },
+  { ...GOLD[0] },
+  { ...FX[2] },
+]
 const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 export function validateConfig(raw: unknown): RadarConfig {
   if (!record(raw) || raw.version !== 1 || !Array.isArray(raw.instruments) || raw.instruments.length > 100) throw new Error('配置格式无效：需要版本 1，最多 100 个自选')
@@ -84,7 +91,7 @@ export function validateConfig(raw: unknown): RadarConfig {
   })
   if (new Set(alerts.map(a => a.id)).size !== alerts.length) throw new Error('提醒规则 ID 重复')
   if (typeof raw.hidden !== 'boolean' || !['red-up', 'green-up'].includes(raw.colorMode as string)) throw new Error('显示设置无效')
-  for (const key of ['minimalBar', 'hideHoldings', 'desktopNotify'] as const) {
+  for (const key of ['minimalBar', 'hideHoldings', 'desktopNotify', 'showSparklines'] as const) {
     if (raw[key] !== undefined && typeof raw[key] !== 'boolean') throw new Error('显示设置无效')
   }
   return {
@@ -98,6 +105,7 @@ export function validateConfig(raw: unknown): RadarConfig {
     ...(typeof raw.minimalBar === 'boolean' ? { minimalBar: raw.minimalBar } : {}),
     ...(typeof raw.hideHoldings === 'boolean' ? { hideHoldings: raw.hideHoldings } : {}),
     ...(typeof raw.desktopNotify === 'boolean' ? { desktopNotify: raw.desktopNotify } : {}),
+    ...(typeof raw.showSparklines === 'boolean' ? { showSparklines: raw.showSparklines } : {}),
   }
 }
 export function exportConfig(config: RadarConfig): string {

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { AlertEngine } from './alerts.ts'
-import { defaultConfig, instrumentFor, validateConfig } from './config.ts'
+import { BENCHMARK_INSTRUMENTS, defaultConfig, instrumentFor, validateConfig } from './config.ts'
 import { quoteStatus, usSession } from './market-time.ts'
 import { MarketEventFeed } from './market-events.ts'
 import { MarketEventPreviewer, type EventLlm } from './market-event-preview.ts'
@@ -66,6 +66,20 @@ export class RadarEngine {
       copy.quotes['fx:USDCNH']?.asOf ?? this.provider.getUsdCnh?.()?.asOf ?? null,
     )
     if (spread) copy.goldSpread = spread
+    const sparklines: Record<string, number[]> = {}
+    for (const inst of copy.config.instruments) {
+      const cached = this.history.get(`${inst.id}|1d`)?.series.points
+      const src = cached && cached.length >= 4 ? cached : this.samples.get(inst.id)
+      if (!src || src.length < 4) continue
+      if (src.length <= 24) {
+        sparklines[inst.id] = src.map(p => p.price)
+      } else {
+        const sampled: number[] = []
+        for (let idx = 0; idx < 24; idx++) sampled.push(src[Math.round(idx * (src.length - 1) / 23)].price)
+        sparklines[inst.id] = sampled
+      }
+    }
+    if (Object.keys(sparklines).length) copy.sparklines = sparklines
     return copy
   }
   async save(raw: RadarConfig): Promise<RadarSnapshot> {
@@ -242,7 +256,7 @@ export class RadarEngine {
   async series(id: string, range: ChartRange = '1d'): Promise<PriceSeries> {
     await this.ready
     if (!['1d', '5d', '1m', '6m', 'ytd', '1y', '5y', 'max'].includes(range)) throw new Error('不支持该走势时间范围')
-    const i = this.state.config.instruments.find(i => i.id === id)
+    const i = this.state.config.instruments.find(i => i.id === id) ?? BENCHMARK_INSTRUMENTS.find(b => b.id === id)
     if (!i) throw new Error('标的不在自选中')
     const key = `${id}|${range}`
     const cached = this.history.get(key)
@@ -267,7 +281,14 @@ export class RadarEngine {
         const data = await this.provider.history(i, range, this.controller.signal)
         series = { ...fallback, range, points: data.points, previousClose: null, coverage: 'provider', source: data.source, granularity: data.granularity, note: data.note, ...(!data.points.length ? { error: '该时间范围暂无可用数据' } : {}) }
       }
-      if (!this.disposed && series.coverage !== 'sampled' && this.state.config.instruments.some(item => item.id === id)) this.history.set(key, { at: this.now(), series })
+      const tracked = this.state.config.instruments.some(item => item.id === id) || BENCHMARK_INSTRUMENTS.some(item => item.id === id)
+      if (!this.disposed && series.coverage !== 'sampled' && tracked) {
+        this.history.set(key, { at: this.now(), series })
+        if (this.history.size > 80) {
+          const oldest = this.history.keys().next().value
+          if (oldest) this.history.delete(oldest)
+        }
+      }
       return series
     } catch (error) {
       if (range === '1d') return { ...fallback, error: '历史走势暂不可用，显示已采样区间' }

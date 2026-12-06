@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { PriceChart } from '../src/chart.tsx'
+import { normalizeComparison, PriceChart, Sparkline } from '../src/chart.tsx'
 import { instrumentFor } from '../src/config.ts'
 import type { PriceSeries } from '../src/types.ts'
 
@@ -50,4 +50,60 @@ test('isolated points separated by gaps render visible circle markers', () => {
     series: { ...series, points: [{ time: base, price: 831 }, { time: base + 60_000, price: 831.5 }, { time: base + 600_000, price: 833, breakBefore: true }] },
   }))
   assert.equal((mixed.match(/<circle /g) ?? []).length, 1)
+})
+
+test('normalizeComparison indexes both series to 0%, blocks cross-zone 1d, and renders dual-line comparison & Sparkline', () => {
+  const cn = instrumentFor('cn', 'sh600519')
+  const usIdx = instrumentFor('us', '.INX')
+  const cnIdx = instrumentFor('cn', 'sh000001')
+
+  const blocked = normalizeComparison(
+    [{ time: Date.parse('2026-12-04T02:00:00Z'), price: 100 }, { time: Date.parse('2026-12-04T03:00:00Z'), price: 105 }],
+    [{ time: Date.parse('2026-12-04T15:00:00Z'), price: 5000 }, { time: Date.parse('2026-12-04T16:00:00Z'), price: 5100 }],
+    { primaryZone: 'Asia/Shanghai', benchmarkZone: 'America/New_York', range: '1d', daily: false },
+  )
+  assert.match(blocked.error ?? '', /跨时区标的仅支持 5 天及以上/)
+
+  const dailyCmp = normalizeComparison(
+    [
+      { time: Date.parse('2026-12-02T07:00:00Z'), price: 100 },
+      { time: Date.parse('2026-12-03T07:00:00Z'), price: 110 },
+      { time: Date.parse('2026-12-04T07:00:00Z'), price: 115 },
+    ],
+    [
+      { time: Date.parse('2026-12-02T21:00:00Z'), price: 5000 },
+      { time: Date.parse('2026-12-03T21:00:00Z'), price: 5250 },
+      { time: Date.parse('2026-12-04T21:00:00Z'), price: 5000 },
+    ],
+    { primaryZone: 'Asia/Shanghai', benchmarkZone: 'America/New_York', range: '1m', daily: true },
+  )
+  assert.ok(dailyCmp.points)
+  assert.equal(dailyCmp.points!.length, 3)
+  assert.equal(dailyCmp.points![0].primaryPct, 0)
+  assert.ok(Math.abs(dailyCmp.points![2].primaryPct - 15) < 1e-9)
+  assert.equal(dailyCmp.points![2].benchPct, 0)
+  assert.ok(Math.abs(dailyCmp.points![2].alphaPct - 15) < 1e-9)
+
+  const cmpHtml = renderToStaticMarkup(createElement(PriceChart, {
+    instrument: cn,
+    series: {
+      instrumentId: cn.id, range: '1m', previousClose: null, source: '腾讯财经', coverage: 'provider', granularity: 'daily', updatedAt: '',
+      points: [{ time: Date.parse('2026-12-02T07:00:00Z'), price: 100 }, { time: Date.parse('2026-12-03T07:00:00Z'), price: 110 }],
+    },
+    comparison: {
+      instrument: usIdx,
+      series: {
+        instrumentId: usIdx.id, range: '1m', previousClose: null, source: 'Yahoo Finance', coverage: 'provider', granularity: 'daily', updatedAt: '',
+        points: [{ time: Date.parse('2026-12-02T21:00:00Z'), price: 5000 }, { time: Date.parse('2026-12-03T21:00:00Z'), price: 5250 }],
+      },
+    },
+  }))
+  assert.match(cmpHtml, /mr-chart-bench/)
+  assert.match(cmpHtml, /超额 Δ \+5\.00%/)
+  assert.match(cmpHtml, /以区间起点归 0% 对比/)
+  assert.ok(cnIdx.id === 'cn:sh000001')
+
+  assert.equal(renderToStaticMarkup(createElement(Sparkline, { prices: [100, 101, 102] })), '')
+  const sparkHtml = renderToStaticMarkup(createElement(Sparkline, { prices: [100, 102, 101, 105] }))
+  assert.match(sparkHtml, /mr-sparkline mr-up/)
 })

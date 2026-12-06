@@ -470,3 +470,48 @@ test('DXY and US10Y presets, aliases, market hours, and display timezone behave 
   assert.match(formatQuoteTime(tnx, '2026-12-04T15:00:00.000Z') ?? '', /纽约时间/)
   assert.match(formatQuoteTime(instrumentFor('fx', 'USDCNH'), '2026-12-04T15:00:00.000Z') ?? '', /北京时间/)
 })
+
+test('sparklines use only in-memory samples (>=4 points) with 0 extra network requests and engine serves built-in benchmarks', async t => {
+  let clock = Date.parse('2026-12-04T06:00:00Z')
+  let quoteCalls = 0
+  let historyRequests = 0
+  const cfg = defaultConfig()
+  cfg.showSparklines = true
+  const parsed = validateConfig(JSON.parse(JSON.stringify(cfg)))
+  assert.equal(parsed.showSparklines, true)
+
+  const engine = new RadarEngine(
+    { async load() { return { config: cfg } }, async save() {} },
+    {
+      quotes: async items => {
+        quoteCalls++
+        return items.map((item, idx) => ({ ...quote(100 + quoteCalls + idx, clock, item), status: 'live' as const }))
+      },
+      series: async () => [],
+      history: async item => {
+        historyRequests++
+        return { points: [{ time: clock - 86_400_000, price: 3200 }, { time: clock, price: 3250 }], source: 'test', granularity: 'daily' }
+      },
+    },
+    () => clock,
+  )
+  t.after(() => engine.dispose())
+
+  for (let step = 0; step < 3; step++) {
+    await engine.refresh(true)
+    clock += 60_000
+  }
+  const tooShort = await engine.snapshot()
+  assert.equal(tooShort.sparklines, undefined, 'fewer than 4 points omits sparkline')
+
+  await engine.refresh(true)
+  const callsAfterPoll = quoteCalls
+  const withSparks = await engine.snapshot()
+  assert.equal(quoteCalls, callsAfterPoll, 'snapshot computing sparklines adds zero network requests')
+  assert.ok((withSparks.sparklines?.['gold:XAU']?.length ?? 0) >= 4)
+
+  const benchSeries = await engine.series('fx:DXY', '1m')
+  assert.equal(historyRequests, 1)
+  assert.equal(benchSeries.instrumentId, 'fx:DXY')
+  assert.deepEqual(benchSeries.points.map(p => p.price), [3200, 3250])
+})

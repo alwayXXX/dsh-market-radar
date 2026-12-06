@@ -175,6 +175,13 @@ body[data-ds-dark-theme] .mr-tag-fx, [data-theme="dark"] .mr-tag-fx { color:#7ec
 .mr-chart-grid { stroke:var(--mr-line); stroke-width:1; }
 .mr-chart-close { stroke:var(--mr-muted); stroke-width:1; stroke-dasharray:4 4; opacity:.6; }
 .mr-chart-line { stroke:var(--mr-accent); stroke-width:2; fill:none; vector-effect:non-scaling-stroke; }
+.mr-chart-bench { stroke:var(--mr-gold); stroke-width:1.6; stroke-dasharray:4 3; fill:none; vector-effect:non-scaling-stroke; }
+.mr-compare-bar { margin-top:8px; }
+.mr-compare-select { font-size:10px!important; padding:5px 8px!important; color:var(--mr-muted)!important; }
+.mr-chart-reading-compare { flex-wrap:wrap; height:auto; min-height:20px; gap:6px; }
+.mr-sparkline { fill:none; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; flex-shrink:0; }
+.mr-sparkline.mr-up { stroke:var(--mr-positive); }
+.mr-sparkline.mr-down { stroke:var(--mr-negative); }
 .mr-chart-dot { fill:var(--mr-accent); }
 .mr-chart-cursor { stroke:var(--mr-muted); stroke-width:1; stroke-dasharray:3 3; }
 .mr-chart-axis { display:flex; justify-content:space-between; color:var(--mr-muted); font-size:9px; }

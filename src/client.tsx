@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
 import { RadarController } from './controller.ts'
-import { exportConfig, FX, GOLD, validateConfig } from './config.ts'
-import { PriceChart } from './chart.tsx'
+import { BENCHMARK_INSTRUMENTS, exportConfig, FX, GOLD, validateConfig } from './config.ts'
+import { PriceChart, Sparkline } from './chart.tsx'
 import { insertSnapshot } from './draft.ts'
 import { computeHoldingMetrics, displayZone, formatPercent, formatPrice, formatQuoteTime, quoteStatusText, quoteTooltip, snapshotText, STATUS_LABEL } from './snapshot.ts'
 import type { InputActions, ClientContext } from './host-types.ts'
@@ -154,6 +154,7 @@ function Settings({ radar }: { radar: RadarController }) {
     <div className="mr-setting-toggle"><label className="mr-switch"><input type="checkbox" checked={!!config.minimalBar} disabled={state.busy} onChange={e => { const v = e.target.checked; void radar.save(c => { c.minimalBar = v }).catch(() => {}) }}/><span><strong>底栏防窥极简模式</strong><small>底栏只展示标的代码与灰阶数字，隐藏中文名和红绿涨跌色。</small></span></label></div>
     <div className="mr-setting-toggle"><label className="mr-switch"><input type="checkbox" checked={!!config.hideHoldings} disabled={state.busy} onChange={e => { const v = e.target.checked; void radar.save(c => { c.hideHoldings = v }).catch(() => {}) }}/><span><strong>隐藏持仓金额与盈亏</strong><small>开启后，自选列表、详情与 AI 对话读取对成本及盈亏统一脱敏。</small></span></label></div>
     <div className="mr-setting-toggle"><label className="mr-switch"><input type="checkbox" checked={!!config.desktopNotify} disabled={state.busy} onChange={e => { void saveDesktopNotify(radar, e.target.checked, setNotifyNote) }}/><span><strong>系统桌面通知提醒</strong><small>到达阈值时同步弹出系统级通知，隐藏模式下强制静音。</small></span></label></div>
+    <div className="mr-setting-toggle"><label className="mr-switch"><input type="checkbox" checked={!!config.showSparklines} disabled={state.busy} onChange={e => { const v = e.target.checked; void radar.save(c => { c.showSparklines = v }).catch(() => {}) }}/><span><strong>列表显示微缩走势线</strong><small>仅复用内存中已采集或已打开的当日分时数据，绝不新增网络请求。</small></span></label></div>
     {notifyNote && <p className="mr-muted" role="status">{notifyNote}</p>}
     <div className="mr-setting-note"><Icon name="hide"/><div><strong>一键隐藏并静音</strong><p>Ctrl / ⌘ + Shift + F9 隐藏或恢复，仅在 DSH 窗口获得焦点时生效。</p></div></div>
     <p className="mr-muted">可在宿主的快捷键设置中查找“行情雷达：隐藏或恢复”并修改绑定；macOS 默认为 Command + Shift + F9。</p>
@@ -445,6 +446,14 @@ function InstrumentDetail({ radar, instrument, onBack, onRules }: { radar: Radar
   const [range, setRange] = useState<ChartRange>('1d')
   const [error, setError] = useState('')
   const [preview, setPreview] = useState('')
+  const [compareId, setCompareId] = useState('')
+  const [compareSeries, setCompareSeries] = useState<PriceSeries | null>(null)
+  const [compareError, setCompareError] = useState('')
+  const compareChoices = [
+    ...BENCHMARK_INSTRUMENTS,
+    ...state.snapshot.config.instruments.filter(i => !BENCHMARK_INSTRUMENTS.some(b => b.id === i.id)),
+  ].filter(i => i.id !== instrument.id)
+  const compareTarget = compareChoices.find(i => i.id === compareId)
   useEffect(() => {
     let stopped = false
     let timer: ReturnType<typeof setTimeout>
@@ -457,6 +466,17 @@ function InstrumentDetail({ radar, instrument, onBack, onRules }: { radar: Radar
     void update()
     return () => { stopped = true; clearTimeout(timer) }
   }, [radar, instrument.id, range])
+  useEffect(() => {
+    setCompareSeries(null); setCompareError('')
+    if (!compareTarget) return
+    if (range === '1d' && displayZone(compareTarget) !== displayZone(instrument)) {
+      setCompareError('跨时区标的仅支持 5 天及以上区间对比')
+      return
+    }
+    let stopped = false
+    void radar.api.series(compareTarget.id, range).then(val => { if (!stopped) setCompareSeries(val) }).catch(e => { if (!stopped) setCompareError(e instanceof Error ? e.message : '对比基准走势暂不可用') })
+    return () => { stopped = true }
+  }, [radar, compareTarget, instrument, range])
   const original = state.snapshot.quotes[instrument.id]
   const quote = original && !state.connected ? { ...original, status: 'error' as const } : original
   const displayInstrument = quote?.instrument ?? instrument
@@ -469,7 +489,9 @@ function InstrumentDetail({ radar, instrument, onBack, onRules }: { radar: Radar
     {state.snapshot.errors?.[instrument.id] && <p className="mr-error">{state.snapshot.errors[instrument.id]}</p>}
     <div className="mr-chart-title"><h4>价格走势</h4><span>{displayZone(displayInstrument) === 'America/New_York' ? '纽约时间' : '北京时间'}</span></div>
     <div className="mr-chart-ranges" role="group" aria-label="走势时间范围">{([['1d', '1天'], ['5d', '5天'], ['1m', '1月'], ['6m', '半年'], ['ytd', 'YTD'], ['1y', '1年'], ['5y', '5年'], ['max', 'Max']] as const).map(([value, label]) => <button key={value} type="button" title={value === 'ytd' ? '年初至今' : value === 'max' ? '当前接口及请求上限内的历史' : undefined} className={range === value ? 'mr-selected' : ''} aria-pressed={range === value} onClick={() => setRange(value)}>{label}</button>)}</div>
-    {series?.instrumentId === instrument.id && series.range === range ? <PriceChart key={`${instrument.id}:${range}`} series={series} instrument={displayInstrument}/> : <div className="mr-chart-empty">{error || '正在读取走势…'}</div>}
+    <div className="mr-compare-bar"><select className="mr-compare-select" aria-label="叠加对比基准" value={compareId} onChange={e => setCompareId(e.target.value)}><option value="">叠加相对强弱基准：无</option>{compareChoices.map(c => <option key={c.id} value={c.id} disabled={range === '1d' && displayZone(c) !== displayZone(displayInstrument)}>{c.name}（{c.symbol}）</option>)}</select></div>
+    {compareError && <p className="mr-muted">{compareError}</p>}
+    {series?.instrumentId === instrument.id && series.range === range ? <PriceChart key={`${instrument.id}:${range}`} series={series} instrument={displayInstrument} comparison={compareTarget && compareSeries?.instrumentId === compareTarget.id && compareSeries.range === range ? { instrument: compareTarget, series: compareSeries } : undefined}/> : <div className="mr-chart-empty">{error || '正在读取走势…'}</div>}
     <HoldingDetails radar={radar} instrument={instrument} quote={quote} hideHoldings={state.snapshot.config.hideHoldings}/>
     <MarketEventsDisclosure market={instrument.market} load={radar.api.marketEvents} preview={radar.api.marketEventPreview}/>
     <div className="mr-detail-data"><div><span>昨收</span><strong>{formatPrice(quote?.previousClose ?? undefined)}</strong></div><div><span>涨跌额</span><strong>{quote?.change == null ? '—' : `${quote.change >= 0 ? '+' : ''}${formatPrice(quote.change)}`}</strong></div><div><span>来源</span><strong>{quote?.source ?? '—'}</strong></div></div>
@@ -526,7 +548,7 @@ function Dashboard({ radar }: { radar: RadarController }) {
             const closeMenus = (current?: Element | null) => {
               for (const el of panel.current?.querySelectorAll('details.mr-row-menu[open]') ?? []) if (el !== current) el.removeAttribute('open')
             }
-            return <div className="mr-quote-row" key={i.id}><button className="mr-quote-main" onClick={() => setSelected(i.id)}><div className="mr-quote-label"><span className={`mr-market-letter mr-tag-${i.market}`}>{MARKET_BADGE[i.market]}</span><div><strong>{name}</strong><span>{compactSymbol(i)}<span className="mr-inline-dot">·</span>{quote ? quoteStatusText(quote) : state.snapshot.errors?.[i.id] ? '连接失败' : '等待报价'}{holding ? (!config.hideHoldings ? ` · 持仓 ${formatPercent(holding.costReturnPercent)}` : ' · 已设持仓') : ''}</span></div></div><div className="mr-quote-value"><strong>{formatPrice(quote?.price)}</strong><Change quote={quote}/></div></button><IconButton icon="pin" label={pinned ? `取消固定 ${name}` : `固定 ${name} 到行情条`} active={pinned} disabled={state.busy} onClick={() => {
+            return <div className="mr-quote-row" key={i.id}><button className="mr-quote-main" onClick={() => setSelected(i.id)}><div className="mr-quote-label"><span className={`mr-market-letter mr-tag-${i.market}`}>{MARKET_BADGE[i.market]}</span><div><strong>{name}</strong><span>{compactSymbol(i)}<span className="mr-inline-dot">·</span>{quote ? quoteStatusText(quote) : state.snapshot.errors?.[i.id] ? '连接失败' : '等待报价'}{holding ? (!config.hideHoldings ? ` · 持仓 ${formatPercent(holding.costReturnPercent)}` : ' · 已设持仓') : ''}</span></div></div>{config.showSparklines && state.snapshot.sparklines?.[i.id] && <Sparkline prices={state.snapshot.sparklines[i.id]}/>}<div className="mr-quote-value"><strong>{formatPrice(quote?.price)}</strong><Change quote={quote}/></div></button><IconButton icon="pin" label={pinned ? `取消固定 ${name}` : `固定 ${name} 到行情条`} active={pinned} disabled={state.busy} onClick={() => {
               void radar.save(c => { if (pinned) c.pinned = c.pinned.filter(id => id !== i.id); else { if (c.pinned.length >= 3) throw new Error('行情条已固定三只标的，请先取消一只'); c.pinned.push(i.id) } }).catch(() => {})
             }}/><details className="mr-row-menu" onToggle={e => { if (e.currentTarget.open) closeMenus(e.currentTarget) }}><summary aria-label={`管理 ${name}`}>···</summary><div><button disabled={state.busy || config.instruments[0]?.id === i.id} onClick={() => { closeMenus(); void radar.save(c => { const at = c.instruments.findIndex(v => v.id === i.id); if (at > 0) [c.instruments[at - 1], c.instruments[at]] = [c.instruments[at], c.instruments[at - 1]] }).catch(() => {}) }}>上移</button><button disabled={state.busy || config.instruments.at(-1)?.id === i.id} onClick={() => { closeMenus(); void radar.save(c => { const at = c.instruments.findIndex(v => v.id === i.id); if (at >= 0 && at < c.instruments.length - 1) [c.instruments[at], c.instruments[at + 1]] = [c.instruments[at + 1], c.instruments[at]] }).catch(() => {}) }}>下移</button><button onClick={() => { closeMenus(); rulesFor.current = i.id; setPage('rules') }}>设置提醒</button><button className="mr-danger-text" disabled={state.busy} onClick={() => { closeMenus(); void radar.save(c => { c.instruments = c.instruments.filter(v => v.id !== i.id); c.pinned = c.pinned.filter(id => id !== i.id); c.alerts = c.alerts.filter(a => a.instrumentId !== i.id) }).catch(() => {}) }}>移出自选</button></div></details></div>
           })}</div>

@@ -113,6 +113,7 @@ export interface RadarConfig {
   minimalBar?: boolean
   hideHoldings?: boolean
   desktopNotify?: boolean
+  showSparklines?: boolean
 }
 export interface RadarSnapshot {
   config: RadarConfig
@@ -121,6 +122,7 @@ export interface RadarSnapshot {
   alertsRevision?: number
   alertsEpoch?: string
   goldSpread?: GoldSpread
+  sparklines?: Record<string, number[]>
   updatedAt: string
   errors?: Record<string, string>
   storageError?: string

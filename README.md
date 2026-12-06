@@ -7,7 +7,7 @@
 ## 功能概览
 
 - **五市场自选与黄金折溢价**：支持黄金（`XAU`、`AU9999`）、A 股、港股（个股与恒指/恒生科技/国企指数）、美股及人民币汇率（`USDCNH`、`USDCNY`）；黄金详情页自动按 `USD/CNH` 汇率计算伦敦金折合人民币克价及沪金内外盘实时价差。
-- **多周期走势与双源容错**：提供 1 天至 Max 走势图（支持鼠标悬停与方向键读数）；美股日线以 Yahoo Finance 为主源，不可用时自动回退腾讯财经前复权日线，报价状态区分美股盘前与盘后时段。
+- **多周期走势、相对强弱对比与微缩线**：提供 1 天至 Max 走势图（支持鼠标悬停、方向键读数与叠加基准归 `0%` 强弱对比及超额 `Δ%`），美股日线以 Yahoo Finance 为主源，不可用时自动回退腾讯财经前复权日线；可在设置开启零额外网络请求的列表微缩走势线。
 - **轻量化持仓与隐私防窥**：支持为任一自选设置成本价与可选数量计算持仓收益率与浮动盈亏，并提供「底栏防窥极简模式」和「隐藏持仓金额与盈亏」开关。
 - **提醒与 AI 协同**：支持价格/涨跌幅方向提醒及可选的系统桌面通知，支持向 DSH Agent 注册只读工具 `market_radar_query` 在对话内主动查行情，或手动将行情快照写入对话草稿。
 
@@ -36,6 +36,8 @@
 
 2. **价格走势、时区与黄金价差**
    - **美股、汇率与宏观**：支持美股纽约时间，以及 `DXY`/`US10Y`（Yahoo Finance 5 分钟分时与多周期历史，`DXY` 支持新浪财经报价回退）。
+   - **相对强弱叠加对比**：在详情页走势上方可选择基准指数（上证指数、恒生指数、标普 500、国际金、美元指数）或任意自选进行以起点归 `0%` 的双线强弱对比，并计算实时超额涨跌（`Δ%`；跨时区对比自动限制在 5 天及以上日线/长周期）。
+   - **设置微缩走势线**：在「设置」中开启「列表显示微缩走势线」后，仅复用已缓存或采集的分时点位渲染，不触发额外网络请求。
    - **黄金内外盘价差**：查看 `XAU` 或 `AU9999` 详情时会自动展示按离岸人民币汇率折算的内外盘价差。
 
 3. **持仓成本与防窥设置**
@@ -82,7 +84,7 @@ DSH Market Radar brings gold, China A-share, Hong Kong stock, US stock, and RMB 
 
 ### Key Capabilities
 - **Multi-market watchlist & Macro anchors**: Track gold (`XAU`, `AU9999`), China A-shares (`sh`/`sz`/`bj`), HK stocks and indices (`00700`, `HSI`, `HSTECH`, `HSCEI`), US equities/ETFs/indices (`AAPL`, `VOO`, `BRK.B`, `.INX`, `.DJI`, `.IXIC`, `.NDX`), RMB FX (`USDCNH`, `USDCNY`), and global macro anchors (`DXY` US Dollar Index, `US10Y` 10Y US Treasury Yield). Gold details show live domestic/international spread (`Au99.99` vs `XAU` converted via `USD/CNH`).
-- **Resilient charts & market hours**: View 1D–Max charts; US history automatically falls back to Tencent adjusted daily bars when Yahoo Finance fails, and US quotes label pre-market and after-hours sessions clearly.
+- **Resilient charts, benchmark overlay & sparklines**: View 1D–Max charts, overlay a `0%`-indexed benchmark curve (`Δ%` excess return across shared timeframes), toggle zero-request watchlist sparklines, inspect US pre-market/after-hours labels, and fall back to Tencent adjusted daily bars when Yahoo Finance fails.
 - **Holdings, stealth mode & alerts**: Optionally enter cost basis and shares per instrument, mask amounts via **Hide holdings**, toggle **Minimal bottom bar** to show monochrome codes only, and enable optional **Desktop notifications** alongside threshold alerts (`Ctrl/Cmd+Shift+F9` hides and mutes).
 - **DSH AI integration**: Exposes a read-only `market_radar_query` agent tool (respecting `hideHoldings`) in addition to manual editable chat draft snapshots and on-demand NBS/Fed/BLS event and macro previews.
 
