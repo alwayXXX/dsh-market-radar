@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { Context } from '@deepseek-ai/cordis'
+import { profileDataDirectory } from '../src/index.ts'
 import { defaultConfig, instrumentFor, migrateConfig, validateConfig } from '../src/config.ts'
 import { closedReason, sourceTime, quoteStatus, scheduledClosed, usSession } from '../src/market-time.ts'
 import { parseTencent, parseSina, parseSinaFxRate, parseGoldSeries, parseTencentSeries, PublicMarketProvider, sanitizePoints } from '../src/providers.ts'
@@ -746,4 +748,17 @@ test('validateConfig drops self-compare, engine fetches/retries FX for USD base,
   const [holidayQuote] = parseTencent(tencentRow('sh600519', '贵州茅台', '1500', '20261001100000'), [cn], holidayNow)
   assert.equal(holidayQuote.status, 'closed')
   assert.equal(holidayQuote.closedReason, 'holiday')
+})
+
+test('profileDataDirectory resolves baseUrl on both Cordis 4.2 symbol root and legacy ctx.root', () => {
+  const realRoot = new Context() as Context & { baseUrl?: string }
+  realRoot.baseUrl = 'file:///F:/dsh-profile-v3/'
+  const realChild = realRoot.extend()
+  assert.match(profileDataDirectory(realChild), /dsh-profile-v3[\\/]\.data[\\/]dsh-market-radar$/)
+
+  const symRootCtx = { [Symbol.for('cordis.root')]: { baseUrl: 'file:///F:/dsh-cordis-42/' } } as unknown as Context
+  assert.match(profileDataDirectory(symRootCtx), /dsh-cordis-42[\\/]\.data[\\/]dsh-market-radar$/)
+
+  const legacyRootCtx = { root: { baseUrl: 'file:///F:/dsh-cordis-41/' } } as unknown as Context
+  assert.match(profileDataDirectory(legacyRootCtx), /dsh-cordis-41[\\/]\.data[\\/]dsh-market-radar$/)
 })

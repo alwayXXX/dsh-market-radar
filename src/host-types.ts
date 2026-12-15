@@ -20,6 +20,7 @@ export interface ClientContext {
       aliases: string[]
       defaults: Record<string, { code: string; modifiers: string[] }>
       regions: string[]
+      modals: readonly string[]
       resolve: () => { status: 'handled'; run: () => void }
     }): () => void
   }

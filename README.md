@@ -13,7 +13,7 @@
 
 ## 安装
 
-宿主要求 **DSH `>=0.2.1-rc.1 <0.3.0-0`**、**Node.js `>=24.9.0`**。
+宿主要求 **DSH `>=0.2.1-rc.1 <0.4.0-0`**、**Node.js `>=24.9.0`**。
 
 - **桌面端安装**：在 DSH「插件」页直接搜索安装，或从 [GitHub Releases](https://github.com/alwayXXX/dsh-market-radar/releases) 下载适配当前宿主的 `.tgz` 后在「插件」页选择本地安装。
 - **CLI 安装**：先完整退出 DSH（包括托盘），将下面示例中的安装目录替换为实际路径，执行后重新打开 DSH：
@@ -89,6 +89,6 @@ DSH Market Radar brings gold, China A-share, Hong Kong stock, US stock, and RMB 
 - **DSH AI Research Workbench**: Exposes a read-only `market_radar_query` agent tool supporting `watchlist`, `quote`, `events`, and comprehensive `briefing` mode (with interval performance comparison, portfolio weighting strictly redacted under `hideHoldings`, CN/US macro indicators, and source health diagnostics), plus custom watchlist groups, optional bottom-bar low-frequency carousel, and lossless `v1 → v2` config migration with `.v1-backup`.
 
 ### Install, Data & Disclaimer
-- Requires DSH `>=0.2.1-rc.1 <0.3.0-0` and Node.js `>=24.9.0`. Install from the DSH Plugins page, [GitHub Releases](https://github.com/alwayXXX/dsh-market-radar/releases), or CLI.
+- Requires DSH `>=0.2.1-rc.1 <0.4.0-0` and Node.js `>=24.9.0`. Install from the DSH Plugins page, [GitHub Releases](https://github.com/alwayXXX/dsh-market-radar/releases), or CLI.
 - All data is fetched directly from Tencent Finance, Sina Finance, Yahoo Finance, Shanghai Gold Exchange, NBS, Federal Reserve, BLS, and NY Fed without API keys; configs stay local per DSH profile.
 - For personal informational reference only—not investment or trading advice.

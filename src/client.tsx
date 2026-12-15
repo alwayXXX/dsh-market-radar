@@ -642,8 +642,11 @@ function Dashboard({ radar }: { radar: RadarController }) {
     </aside>}
   </div>
 }
-function DraftBridge({ radar, inputActions }: { radar: RadarController; inputActions: InputActions }) {
-  useEffect(() => radar.setDraftWriter(text => insertSnapshot(inputActions, text)), [radar, inputActions])
+function DraftBridge({ radar, inputActions }: { radar: RadarController; inputActions?: InputActions }) {
+  useEffect(() => {
+    if (!inputActions) return
+    return radar.setDraftWriter(text => insertSnapshot(inputActions, text))
+  }, [radar, inputActions])
   return null
 }
 export function createRpcApi(ctx: ClientContext, signal: AbortSignal): RadarApi {
@@ -669,7 +672,7 @@ export function apply(ctx: ClientContext): void {
   // adapts objects; passing a mutable class there splits action/read receivers.
   const Ticker = () => <BottomBar radar={radar}/>
   const Overlay = () => <Dashboard radar={radar}/>
-  const InputBridge = ({ inputActions }: { inputActions: InputActions }) => <DraftBridge radar={radar} inputActions={inputActions}/>
+  const InputBridge = ({ inputActions }: { inputActions?: InputActions }) => <DraftBridge radar={radar} inputActions={inputActions}/>
   ctx.effect(() => {
     const element = document.createElement('style'); element.dataset.marketRadarStyle = ''; element.textContent = styles; document.head.append(element)
     const toggle = (e: KeyboardEvent) => {
@@ -684,6 +687,7 @@ export function apply(ctx: ClientContext): void {
         id: 'market-radar.toggle-visibility', label: () => '行情雷达：隐藏或恢复', aliases: ['market radar', 'hide quotes'],
         defaults: Object.fromEntries(['desktop:windows', 'desktop:macos', 'desktop:linux', 'web:windows', 'web:macos'].map(profile => [profile, { code: 'F9', modifiers: ['primary', 'shift'] }])),
         regions: ['page', 'editable', 'terminal'],
+        modals: [],
         resolve: () => ({ status: 'handled' as const, run: () => { void radar.toggleHidden() } }),
       }
       try { disposeShortcut = ctx.shortcuts.register(command) }

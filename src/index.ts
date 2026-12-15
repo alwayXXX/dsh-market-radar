@@ -15,7 +15,10 @@ export const inject = ['typertGateway']
 export interface Config { dataDir?: string }
 export function profileDataDirectory(ctx: Context, override?: string): string {
   if (override) return resolve(override)
-  const baseUrl = (ctx.root as Context & { baseUrl?: string }).baseUrl
+  const root = ((ctx as unknown as Record<PropertyKey, unknown>)[Symbol.for('cordis.root')]
+    ?? (ctx as unknown as { root?: Context }).root
+    ?? ctx) as Context & { baseUrl?: string }
+  const baseUrl = root.baseUrl
   if (baseUrl?.startsWith('file:')) return join(fileURLToPath(baseUrl), '.data', 'dsh-market-radar')
   // A stable fallback still separates embedded roots by their configured base URL.
   const key = createHash('sha256').update(baseUrl ?? process.cwd()).digest('hex').slice(0, 16)
