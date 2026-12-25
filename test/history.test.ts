@@ -270,18 +270,18 @@ test('FX daily history parses Sina forex K-line and supports HK minute/daily ser
   assert.deepEqual((await provider.history(hk, '1m', AbortSignal.timeout(5000))).points.map(p => p.price), [334.4])
 })
 
-test('DXY and US10Y quotes/series/history parse Yahoo Chicago & NY charts and fall back DXY to Sina DINIW', async () => {
-  let dxyYahooDown = false
+test('DXY quotes use Sina DINIW as primary and fall back to Yahoo DX-Y.NYB, while series/history use Yahoo', async () => {
+  let sinaDown = false
   const fetcher: typeof fetch = async input => {
     const url = String(input)
     if (url.includes('hq.sinajs.cn/list=')) {
+      if (sinaDown) return new Response('unavailable', { status: 503 })
       return new Response([
         'var hq_str_fx_susdcnh="14:00:00,7.2000,7.2010,7.2000,0,7.1900,7.2100,7.1800,7.2000,离岸人民币,0.14,0.01,0,,7.3,7.1,,2026-12-04";',
         'var hq_str_DINIW="06:06:42,104.9478,104.9478,105.0374,6620,105.0501,105.3102,104.6482,104.9478,美元指数,2026-12-05";',
       ].join(''))
     }
     if (url.includes('DX-Y.NYB')) {
-      if (dxyYahooDown) return new Response('unavailable', { status: 503 })
       return new Response(JSON.stringify({
         chart: {
           result: [{
@@ -311,18 +311,19 @@ test('DXY and US10Y quotes/series/history parse Yahoo Chicago & NY charts and fa
   const qs = await provider.quotes(fxList, AbortSignal.timeout(5000))
   assert.deepEqual(qs.map(q => [q.instrument.symbol, q.price, q.source]), [
     ['USDCNH', 7.2, '新浪财经'],
-    ['DXY', 104.95, 'Yahoo Finance'],
+    ['DXY', 104.9478, '新浪财经'],
     ['US10Y', 5.022, 'Yahoo Finance'],
   ])
+  assert.deepEqual((await provider.series(fxList[1], AbortSignal.timeout(5000))).map(p => p.price), [104.91, 104.95])
   assert.deepEqual((await provider.series(fxList[2], AbortSignal.timeout(5000))).map(p => p.price), [5.05, 5.022])
   const tnxHist = await provider.history(fxList[2], '1y', AbortSignal.timeout(5000))
   assert.equal(tnxHist.source, 'Yahoo Finance')
   assert.deepEqual(tnxHist.points.map(p => p.price), [5.05, 5.022])
 
-  dxyYahooDown = true
+  sinaDown = true
   const fallbackQs = await provider.quotes([fxList[1]], AbortSignal.timeout(5000))
-  assert.equal(fallbackQs[0].price, 104.9478)
-  assert.equal(fallbackQs[0].source, '新浪财经（备用源）')
+  assert.equal(fallbackQs[0].price, 104.95)
+  assert.equal(fallbackQs[0].source, 'Yahoo Finance（备用源）')
 })
 
 test('CN/HK/US quotes auto-failover from Tencent to Sina and engine records source diagnostics', async t => {
@@ -376,14 +377,47 @@ test('CN/HK/US quotes auto-failover from Tencent to Sina and engine records sour
   assert.equal(snap2.diagnostics?.find(d => d.market === 'cn')?.fallbackCount, 1)
 })
 
-test('mixed FX batch retains DXY/US10Y when USDCNY fails over to whUSDCNY and keeps Yahoo five-minute metadata on 1d', async t => {
+test('parseSinaFallbackQuotes identifies A-share ETF codes and ETF names as fund units (份)', () => {
+  const etfCode = instrumentFor('cn', 'sh510300')
+  const etfSz = instrumentFor('cn', 'sz159915')
+  const etfName = instrumentFor('cn', 'sh560050')
+  const usEtf = instrumentFor('us', 'VOO')
+  const stock = instrumentFor('cn', 'sh600519')
+  const pad = Array(26).fill('0').join(',')
+  const body = [
+    `var hq_str_sh510300="沪深300基金,4.1,4.08,4.12,${pad},2026-12-04,15:00:00";`,
+    `var hq_str_sz159915="创业板指基金,2.2,2.18,2.25,${pad},2026-12-04,15:00:00";`,
+    `var hq_str_sh560050="A500ETF,1.01,1.00,1.02,${pad},2026-12-04,15:00:00";`,
+    `var hq_str_sh600519="贵州茅台,1489,1485,1513,${pad},2026-12-04,15:00:00";`,
+    `var hq_str_gb_voo="标普500 ETF-Vanguard,643.89,0.45,2026-12-15 22:45:24,${Array(22).fill('0').join(',')},641.02";`,
+  ].join('\n')
+  const parsed = parseSinaFallbackQuotes(body, [etfCode, etfSz, etfName, stock, usEtf], at('20261204150000'))
+  assert.deepEqual(parsed.map(q => [q.instrument.id, q.instrument.unit]), [
+    ['cn:sh510300', '份'],
+    ['cn:sz159915', '份'],
+    ['cn:sh560050', '份'],
+    ['cn:sh600519', '股'],
+    ['us:VOO', '份'],
+  ])
+})
+
+test('mixed FX batch retains DXY/US10Y when Sina fails over (USDCNY->whUSDCNY, DXY->Yahoo) and keeps Yahoo five-minute metadata on 1d', async t => {
   const clock = at('20261204150000')
   const fetcher: typeof fetch = async input => {
     const url = String(input)
-    if (url.includes('hq.sinajs.cn/list=fx_susd')) return new Response('down', { status: 503 })
+    if (url.includes('hq.sinajs.cn/list=')) return new Response('down', { status: 503 })
     if (url.includes('qt.gtimg.cn/q=whUSDCNY')) return new Response('v_whUSDCNY="310~美元在岸~USDCNY~6.6640~0~20261204150000~6.6601";')
-    if (url.includes('DX-Y.NYB')) return new Response('yahoo down', { status: 503 })
-    if (url.includes('hq.sinajs.cn/list=DINIW')) return new Response('var hq_str_DINIW="15:00:00,104.95,104.95,105.0,0,104.9,105.1,104.7,104.95,美元指数,2026-12-04";')
+    if (url.includes('DX-Y.NYB')) {
+      return new Response(JSON.stringify({
+        chart: {
+          result: [{
+            meta: { symbol: 'DX-Y.NYB', currency: 'USD', exchangeTimezoneName: 'America/New_York', dataGranularity: '5m', regularMarketPrice: 104.95, chartPreviousClose: 104.9, regularMarketTime: Math.floor(clock / 1000) },
+            timestamp: [Math.floor(clock / 1000) - 300, Math.floor(clock / 1000)],
+            indicators: { quote: [{ close: [104.91, 104.95] }] },
+          }],
+        },
+      }))
+    }
     if (url.includes('%5ETNX')) {
       return new Response(JSON.stringify({
         chart: {
@@ -400,10 +434,11 @@ test('mixed FX batch retains DXY/US10Y when USDCNY fails over to whUSDCNY and ke
   const provider = new PublicMarketProvider(fetcher, () => clock)
   const fxBatch = [instrumentFor('fx', 'USDCNY'), instrumentFor('fx', 'DXY'), instrumentFor('fx', 'US10Y')]
   const qs = await provider.quotes(fxBatch, AbortSignal.timeout(5000))
-  assert.deepEqual(qs.map(q => q.instrument.symbol), ['USDCNY', 'DXY', 'US10Y'])
-  assert.equal(qs[0].source, '腾讯财经（备用源）')
-  assert.equal(qs[1].source, '新浪财经（备用源）')
-  assert.equal(qs[2].source, 'Yahoo Finance')
+  assert.deepEqual(qs.map(q => [q.instrument.symbol, q.source]), [
+    ['USDCNY', '腾讯财经（备用源）'],
+    ['US10Y', 'Yahoo Finance'],
+    ['DXY', 'Yahoo Finance（备用源）'],
+  ])
 
   const cfg = defaultConfig()
   cfg.instruments = fxBatch

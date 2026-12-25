@@ -36,6 +36,8 @@ export class MarketRadarService extends TypertRemoteService {
   candidates(symbol: string) { return this.engine.candidates(symbol) }
   @Remote('acknowledgeAlerts')
   acknowledgeAlerts(ids: string[]) { return this.engine.acknowledgeAlerts(ids) }
+  @Remote('clearReadAlerts')
+  clearReadAlerts() { return this.engine.clearReadAlerts() }
   @Remote('series')
   series(instrumentId: string, range?: ChartRange) {
     if (typeof instrumentId !== 'string' || instrumentId.length > 80) throw new Error('标的代码无效')

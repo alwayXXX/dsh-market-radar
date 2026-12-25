@@ -1,4 +1,5 @@
 import { sourceTime, zonedParts } from './market-time.ts'
+import { loadNbsRss, raceAbort } from './nbs-rss.ts'
 import type { MarketEvent, MarketEventSource, MarketEventsResult } from './types.ts'
 
 export type EventMarket = 'cn' | 'us'
@@ -212,18 +213,19 @@ export class MarketEventFeed {
 
   constructor(private signal: AbortSignal, private fetcher: typeof fetch = fetch, private now = Date.now) {}
 
-  load(market: EventMarket): Promise<MarketEventsResult> {
+  load(market: EventMarket, signal?: AbortSignal): Promise<MarketEventsResult> {
     if (market !== 'cn' && market !== 'us') return Promise.reject(new Error('无效的市场事件类别'))
+    if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
     const cached = this.cached.get(market)
     if (cached && this.now() < cached.expires) return Promise.resolve(cached.value)
     const pending = this.pending.get(market)
-    if (pending) return pending
+    if (pending) return raceAbort(pending, signal)
     let request: Promise<MarketEventsResult>
     request = this.refresh(market).finally(() => {
       if (this.pending.get(market) === request) this.pending.delete(market)
     })
     this.pending.set(market, request)
-    return request
+    return raceAbort(request, signal)
   }
 
   cnArticle(url: string): string | undefined {
@@ -236,7 +238,7 @@ export class MarketEventFeed {
 
   private async refreshCn(): Promise<MarketEventsResult> {
     try {
-      const parsed = parseNbsReleases(await fetchFeed(this.fetcher, NBS_FEED, this.signal, MAX_NBS_FEED_BYTES))
+      const parsed = parseNbsReleases(await loadNbsRss(this.fetcher, this.signal, this.now))
       const now = this.now()
       const events = parsed.events.filter(event => {
         const at = Date.parse(event.at)

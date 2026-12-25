@@ -8,7 +8,7 @@ const core = await build({
     loader: 'ts',
   },
   bundle: true, write: false, format: 'esm', platform: 'node', target: 'node24',
-  packages: 'external', minify: true, keepNames: true, legalComments: 'none',
+  packages: 'external', minify: true, legalComments: 'none',
 })
 const coreCode = core.outputFiles[0].text
 await build({
@@ -26,7 +26,7 @@ await build({
 await build({
   entryPoints: ['src/client.tsx'], outfile: 'lib/client.js', bundle: true,
   format: 'cjs', platform: 'browser', target: 'chrome120',
-  external: ['react', 'react/jsx-runtime'], minify: true, keepNames: true, legalComments: 'none',
+  external: ['react', 'react/jsx-runtime'], minify: true, legalComments: 'none',
   plugins: [{ name: 'css-text', setup(b) { b.onLoad({ filter: /\.css$/ }, async a => ({ contents: (await transform(await readFile(a.path, 'utf8'), { loader: 'css', minify: true })).code.trim(), loader: 'text' })) } }],
   banner: { js: 'window.__ModuleLoader__.load({id:"dsh-market-radar",factory:(require)=>{var module={exports:{}};var exports=module.exports;' },
   footer: { js: 'return module.exports;}});' },

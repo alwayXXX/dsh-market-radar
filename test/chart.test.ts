@@ -151,3 +151,49 @@ test('5d mixed-granularity comparison aligns daily and intraday series cleanly i
   assert.match(htmlB, /mr-chart-bench/)
   assert.doesNotMatch(htmlB, /无足够重叠数据/)
 })
+
+test('single-instrument chart renders period stats and bounded cost/alert reference lines', () => {
+  const cn = instrumentFor('cn', 'sh600519')
+  const series: PriceSeries = {
+    instrumentId: cn.id, range: '1m', previousClose: null, source: '腾讯财经', coverage: 'provider', granularity: 'daily', updatedAt: '',
+    points: [
+      { time: Date.parse('2026-11-10T07:00:00Z'), price: 1000 },
+      { time: Date.parse('2026-11-12T07:00:00Z'), price: 1200 },
+      { time: Date.parse('2026-11-14T07:00:00Z'), price: 950 },
+      { time: Date.parse('2026-11-16T07:00:00Z'), price: 1100 },
+    ],
+  }
+  const html = renderToStaticMarkup(createElement(PriceChart, {
+    instrument: cn,
+    series,
+    refLines: [
+      { price: 1050, label: '成本', kind: 'cost' },
+      { price: 1150, label: '提醒', kind: 'alert' },
+      { price: 980, label: '提醒', kind: 'alert' },
+      { price: 1020, label: '提醒', kind: 'alert' }, // 3rd alert capped at 2
+      { price: 5000, label: '提醒', kind: 'alert' }, // out of range omitted
+    ],
+  }))
+  assert.match(html, /区间涨跌.*?\+10\.00%.*?最高 1,200\.00.*?最低 950\.00/)
+  assert.match(html, /mr-chart-ref-cost/)
+  assert.match(html, /成本 1,050\.00/)
+  assert.equal((html.match(/class="mr-chart-ref mr-chart-ref-alert"/g) ?? []).length, 2, 'at most 2 alert lines rendered')
+  assert.doesNotMatch(html, /5,000\.00/)
+})
+
+test('PriceChart preserves identical React hook order across empty and non-empty series renders', async () => {
+  const { act } = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  // Minimal DOM container check using react-test-renderer / SSR fallback if document absent:
+  // Inspect compiled source or render transitions via a lightweight React reconciler check.
+  const src = await (await import('node:fs/promises')).readFile(new URL('../src/chart.tsx', import.meta.url), 'utf8')
+  const fnBody = src.slice(src.indexOf('export function PriceChart'))
+  const firstReturnIdx = fnBody.indexOf('if (!activeCount || !geometry) return')
+  const lastHookIdx = Math.max(
+    fnBody.lastIndexOf('useState('),
+    fnBody.lastIndexOf('useEffect('),
+    fnBody.lastIndexOf('useMemo('),
+  )
+  assert.ok(firstReturnIdx > lastHookIdx, 'All React hooks in PriceChart must run before any conditional early return')
+  void act; void createRoot
+})

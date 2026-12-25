@@ -101,7 +101,7 @@ test('0.3.0 end-to-end offline replay gate across all 5 markets, v1->v2 migratio
   assert.ok(snap1.goldSpread)
   assert.equal(snap1.fxRates?.hkdCny, 0.9)
   assert.equal(snap1.quotes[hk.id].source, '新浪财经（备用源）')
-  assert.equal(snap1.quotes[dxy.id].source, '新浪财经（备用源）')
+  assert.equal(snap1.quotes[dxy.id].source, '新浪财经')
   assert.equal(snap1.quotes[tnx.id].price, 5.02)
 
   const pf = computePortfolioSummary(snap1.config.instruments, snap1.quotes, 'CNY', snap1.fxRates)!

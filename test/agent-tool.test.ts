@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { defaultConfig } from '../src/config.ts'
+import { defaultConfig, instrumentFor } from '../src/config.ts'
 import { RadarEngine } from '../src/engine.ts'
 import { registerMarketRadarTool } from '../src/agent-tool.ts'
 
@@ -33,13 +33,13 @@ test('market_radar_query agent tool registers cleanly, serves watchlist/quote/ev
   await engine.refresh(true)
 
   const registered = new Map<string, {
-    execute: (args: Record<string, unknown>) => Promise<{ markdown: string }>
+    execute: (args: Record<string, unknown>, exec?: { signal?: AbortSignal }) => Promise<{ markdown: string }>
     presentCall?: (args: Record<string, unknown>) => { card: string; title: string; kind: string }
   }>()
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   ;(ctx as Context & { tools?: unknown }).tools = {
-    register(spec: { name: string; execute: (args: Record<string, unknown>) => Promise<{ markdown: string }>; presentCall?: (args: Record<string, unknown>) => { card: string; title: string; kind: string } }) {
+    register(spec: { name: string; execute: (args: Record<string, unknown>, exec?: { signal?: AbortSignal }) => Promise<{ markdown: string }>; presentCall?: (args: Record<string, unknown>) => { card: string; title: string; kind: string } }) {
       registered.set(spec.name, spec)
       return () => { registered.delete(spec.name) }
     },
@@ -96,6 +96,30 @@ test('market_radar_query agent tool registers cleanly, serves watchlist/quote/ev
   const briefHidden = await tool.execute({ action: 'briefing', mode: 'postmarket' })
   assert.match(briefHidden.markdown, /盘后复盘上下文（全部自选/)
   assert.doesNotMatch(briefHidden.markdown, /多币种持仓汇总|持仓参考|3500/)
+
+  // alerts action: returns configured rules and recent triggers without leaking holdings
+  const withAlertCfg = (await engine.snapshot()).config
+  withAlertCfg.alerts = [{ id: 'r-xau', instrumentId: 'gold:XAU', kind: 'above', value: 3800, enabled: true, cooldownMinutes: 15, once: true }]
+  withAlertCfg.instruments.push(
+    instrumentFor('hk', '00700'),
+    instrumentFor('us', 'AAPL'),
+    instrumentFor('fx', 'DXY'),
+    instrumentFor('fx', 'US10Y'),
+  )
+  await engine.save(withAlertCfg)
+  const alertsRes = await tool.execute({ action: 'alerts' })
+  assert.match(alertsRes.markdown, /提醒规则（共 1 条，启用 1 条）/)
+  assert.match(alertsRes.markdown, /价格 ≥ 3800.*一次性/)
+  assert.doesNotMatch(alertsRes.markdown, /3500|持仓参考/)
+
+  // briefing compareRange truncation note when watchlist > 6 items
+  const truncatedBrief = await tool.execute({ action: 'briefing', mode: 'overview', compareRange: '1m' })
+  assert.match(truncatedBrief.markdown, /共 8 只标的.*已省略其余 2 只/)
+
+  // exec.signal cancellation propagation
+  const aborted = new AbortController()
+  aborted.abort()
+  await assert.rejects(() => tool.execute({ action: 'watchlist' }, { signal: aborted.signal }), { name: 'AbortError' })
 
   await assert.rejects(() => tool.execute({ action: 'bad' as never }), /无效的 action/)
   await ctx.fiber.dispose()

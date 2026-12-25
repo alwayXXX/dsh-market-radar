@@ -12,6 +12,7 @@ export class AlertEngine {
       let value = NaN
       let stamp = NaN
       let quoteForText: Quote | undefined
+      let maxAge = 120_000
       if (rule.kind === 'spread_above' || rule.kind === 'spread_below') {
         const xau = quotes['gold:XAU'], au = quotes['gold:AU9999']
         if (!goldSpread || !xau || !au || xau.status !== 'live' || au.status !== 'live' || !xau.asOf || !au.asOf) {
@@ -26,7 +27,11 @@ export class AlertEngine {
       } else {
         const q = quotes[rule.instrumentId]
         const old = this.state.get(rule.id)
-        if (!q || q.status !== 'live' || !q.asOf || now - Date.parse(q.asOf) > 120_000 || now - Date.parse(q.asOf) < -120_000) {
+        const fixedDelayMacro = !!q && (rule.instrumentId === 'fx:US10Y' || (rule.instrumentId === 'fx:DXY' && q.source.includes('Yahoo')))
+        maxAge = fixedDelayMacro ? 25 * 60_000 : 120_000
+        const statusOk = !!q && (q.status === 'live' || (fixedDelayMacro && q.status === 'delayed'))
+        const age = q?.asOf ? now - Date.parse(q.asOf) : NaN
+        if (!q || !statusOk || !q.asOf || !Number.isFinite(age) || age > maxAge || age < -120_000) {
           if (old) old.lastQuote = 0
           continue
         }
@@ -40,7 +45,7 @@ export class AlertEngine {
       const inside = rule.kind === 'below' || rule.kind === 'spread_below' ? value <= rule.value
         : rule.kind === 'move_down' ? value <= -rule.value : value >= rule.value
       const fingerprint = `${rule.instrumentId}:${rule.kind}:${rule.value}:${rule.cooldownMinutes}`
-      if (!old || old.fingerprint !== fingerprint || now - old.lastQuote > 180_000 || stamp < old.lastQuote) {
+      if (!old || old.fingerprint !== fingerprint || now - old.lastQuote > maxAge + 60_000 || stamp < old.lastQuote) {
         this.state.set(rule.id, { fingerprint, inside, lastAt: old?.lastAt ?? 0, lastQuote: stamp, lastValue: value })
         continue
       }

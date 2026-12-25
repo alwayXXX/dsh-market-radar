@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { readFile, writeFile, mkdir, mkdtemp, realpath, readdir, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
@@ -27,7 +28,13 @@ assert.ok(tarballSize < 76_800, `Tarball ${tarballSize} bytes exceeds 75 KB guar
 await writeFile(join(work, 'package.json'), JSON.stringify({ name: 'market-radar-package-check', version: '0.0.0', private: true }))
 // Simulate real DSH profile pnpm settings (hoisted + no autoInstallPeers).
 await writeFile(join(work, 'pnpm-workspace.yaml'), 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n')
-run(['--store-dir', join(root, '.cache/pnpm-store'), '--cache-dir', join(root, '.cache/pnpm-cache'), 'add', '--ignore-scripts', tarball], work)
+const storeDir = join(root, '.cache/pnpm-store')
+const cacheDir = join(root, '.cache/pnpm-cache')
+run([
+  ...(existsSync(storeDir) ? ['--store-dir', storeDir] : []),
+  ...(existsSync(cacheDir) ? ['--cache-dir', cacheDir] : []),
+  'add', '--ignore-scripts', tarball,
+], work)
 const req = createRequire(join(work, 'package.json'))
 const manifestFile = req.resolve('dsh-market-radar/package.json')
 assert.notEqual(await realpath(dirname(manifestFile)), await realpath(root))
@@ -49,7 +56,7 @@ const context = new Context()
 host.apply(context, { dataDir: join(work, 'data') })
 await context.fiber.dispose()
 const serviceContext = new Context()
-const service = new host.MarketRadarService(serviceContext, { async snapshot() { return {} }, async save(config) { return { config } }, async resolve(market, symbol) { return { market, symbol } }, async series(instrumentId, range) { return { instrumentId, range } }, async candidates(symbol) { return [symbol] }, async acknowledgeAlerts(ids) { return ids }, async marketEvents(market) { return { events: [], unavailable: [market === 'cn' ? 'nbs' : 'bls'] } }, async marketEventPreview(market, url) { return { summary: market, outlook: url } }, async economicIndicators() { return { indicators: [], unavailable: ['cpi'] } }, async economicIndicatorPreview(id, fetchedAt) { return { id, fetchedAt } }, async refresh() { return {} }, async visibility() {} })
+const service = new host.MarketRadarService(serviceContext, { async snapshot() { return {} }, async save(config) { return { config } }, async resolve(market, symbol) { return { market, symbol } }, async series(instrumentId, range) { return { instrumentId, range } }, async candidates(symbol) { return [symbol] }, async acknowledgeAlerts(ids) { return ids }, async clearReadAlerts() { return { cleared: true } }, async marketEvents(market) { return { events: [], unavailable: [market === 'cn' ? 'nbs' : 'bls'] } }, async marketEventPreview(market, url) { return { summary: market, outlook: url } }, async economicIndicators() { return { indicators: [], unavailable: ['cpi'] } }, async economicIndicatorPreview(id, fetchedAt) { return { id, fetchedAt } }, async refresh() { return {} }, async visibility() {} })
 function parseMethodParams(fn) {
   const match = /^[^(]*\(([^)]*)\)/.exec(Function.prototype.toString.call(fn))
   assert.ok(match, 'Unable to reflect compiled @Remote method parameters')
@@ -62,6 +69,7 @@ const expectedDescriptors = {
   resolve: ['market', 'symbol'],
   candidates: ['symbol'],
   acknowledgeAlerts: ['ids'],
+  clearReadAlerts: [],
   series: ['instrumentId', 'range'],
   marketEvents: ['market'],
   marketEventPreview: ['market', 'url'],
@@ -79,6 +87,7 @@ assert.deepEqual(Object.fromEntries(descriptorMap), expectedDescriptors, 'Compil
 assert.deepEqual(await service.series('gold:XAU', 'max'), { instrumentId: 'gold:XAU', range: 'max' })
 assert.deepEqual(await service.candidates('000001'), ['000001'])
 assert.deepEqual(await service.acknowledgeAlerts(['event-1']), ['event-1'])
+assert.deepEqual(await service.clearReadAlerts(), { cleared: true })
 assert.deepEqual(await service.marketEvents('cn'), { events: [], unavailable: ['nbs'] })
 assert.deepEqual(await service.marketEvents('us'), { events: [], unavailable: ['bls'] })
 assert.deepEqual(await service.marketEventPreview('cn', 'https://www.stats.gov.cn/sj/zxfb/202611/t20261116_1965844.html'), { summary: 'cn', outlook: 'https://www.stats.gov.cn/sj/zxfb/202611/t20261116_1965844.html' })
@@ -125,6 +134,9 @@ assert.equal(observedSeriesCall.payload.args.symbol, '000001')
 await adapter.acknowledgeAlerts(['event-1'])
 assert.equal(observedSeriesCall.endpoint, 'marketRadar/acknowledgeAlerts')
 assert.equal(observedSeriesCall.payload.args.ids[0], 'event-1')
+await adapter.clearReadAlerts()
+assert.equal(observedSeriesCall.endpoint, 'marketRadar/clearReadAlerts')
+assert.equal(Object.keys(observedSeriesCall.payload.args).length, 0)
 await adapter.marketEvents('cn')
 assert.equal(observedSeriesCall.endpoint, 'marketRadar/marketEvents')
 assert.equal(observedSeriesCall.payload.args.market, 'cn')

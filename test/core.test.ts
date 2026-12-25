@@ -3,6 +3,8 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { profileDataDirectory } from '../src/index.ts'
 import { defaultConfig, instrumentFor, migrateConfig, validateConfig } from '../src/config.ts'
+import { CALENDAR_COVERAGE } from '../src/holidays.ts'
+import { sortWatchlist } from '../src/ui/shared.tsx'
 import { closedReason, sourceTime, quoteStatus, scheduledClosed, usSession } from '../src/market-time.ts'
 import { parseTencent, parseSina, parseSinaFxRate, parseGoldSeries, parseTencentSeries, PublicMarketProvider, sanitizePoints } from '../src/providers.ts'
 import { AlertEngine } from '../src/alerts.ts'
@@ -761,4 +763,102 @@ test('profileDataDirectory resolves baseUrl on both Cordis 4.2 symbol root and l
 
   const legacyRootCtx = { root: { baseUrl: 'file:///F:/dsh-cordis-41/' } } as unknown as Context
   assert.match(profileDataDirectory(legacyRootCtx), /dsh-cordis-41[\\/]\.data[\\/]dsh-market-radar$/)
+})
+
+test('2027 A-share holiday calendar covers all official holidays and keeps make-up weekends closed', () => {
+  assert.deepEqual(CALENDAR_COVERAGE.cn, [2026, 2027])
+  for (const date of ['2027-01-01', '2027-02-05', '2027-02-08', '2027-02-12', '2027-04-05', '2027-05-03', '2027-05-05', '2027-06-09', '2027-09-15', '2027-10-01', '2027-10-07']) {
+    const t = Date.parse(`${date}T02:00:00Z`) // 10:00 CST
+    assert.equal(closedReason(cn, t), 'holiday', `${date} should be holiday`)
+    assert.equal(scheduledClosed(cn, t), true)
+  }
+  // 2027-02-14 (Sunday, make-up workday) and 2027-09-26 (Sunday) remain regular weekend market closures
+  assert.equal(closedReason(cn, Date.parse('2027-02-14T02:00:00Z')), 'regular')
+  assert.equal(closedReason(cn, Date.parse('2027-09-26T02:00:00Z')), 'regular')
+  // Normal 2027 trading weekday is open
+  assert.equal(closedReason(cn, Date.parse('2027-02-15T02:00:00Z')), null)
+})
+
+test('AlertEngine supports 25-minute freshness window for fixed-delay US10Y and Yahoo-fallback DXY while keeping regular quotes strict', () => {
+  const us10y = instrumentFor('fx', 'US10Y')
+  const dxy = instrumentFor('fx', 'DXY')
+  const t0 = Date.parse('2026-12-04T15:00:00Z') // US10Y open (09:00 CT), DXY open
+  const delayedQuote = (inst: Instrument, price: number, asOfMs: number, source: string, status: Quote['status'] = 'delayed'): Quote => ({
+    instrument: inst, price, previousClose: price - 0.1, change: 0.1, changePercent: 1, source,
+    asOf: new Date(asOfMs).toISOString(), receivedAt: new Date(t0).toISOString(), status,
+  })
+  const engine = new AlertEngine()
+  const tnxRule: AlertRule = { id: 'r-tnx', instrumentId: us10y.id, kind: 'above', value: 4.5, enabled: true, cooldownMinutes: 5 }
+  const dxyRule: AlertRule = { id: 'r-dxy', instrumentId: dxy.id, kind: 'above', value: 105, enabled: true, cooldownMinutes: 5 }
+  const cnRule: AlertRule = { id: 'r-cn', instrumentId: cn.id, kind: 'above', value: 1500, enabled: true, cooldownMinutes: 5 }
+
+  // 15 min delayed US10Y & 10 min delayed Yahoo-fallback DXY establish baseline
+  assert.equal(engine.evaluate([tnxRule, dxyRule, cnRule], {
+    [us10y.id]: delayedQuote(us10y, 4.4, t0 - 15 * 60_000, 'Yahoo Finance'),
+    [dxy.id]: delayedQuote(dxy, 104.5, t0 - 10 * 60_000, 'Yahoo Finance（备用源）'),
+    [cn.id]: delayedQuote(cn, 1490, t0 - 10 * 60_000, '腾讯财经'),
+  }, t0, false).length, 0)
+
+  // 2 min later: both fixed-delay macro quotes cross threshold and fire; delayed CN quote stays ignored
+  const t1 = t0 + 120_000
+  const fired = engine.evaluate([tnxRule, dxyRule, cnRule], {
+    [us10y.id]: delayedQuote(us10y, 4.55, t1 - 15 * 60_000, 'Yahoo Finance'),
+    [dxy.id]: delayedQuote(dxy, 105.2, t1 - 10 * 60_000, 'Yahoo Finance（备用源）'),
+    [cn.id]: delayedQuote(cn, 1510, t1 - 10 * 60_000, '腾讯财经'),
+  }, t1, false)
+  assert.deepEqual(fired.map(e => e.ruleId).sort(), ['r-dxy', 'r-tnx'])
+
+  // Stale (>25m) or closed US10Y must not fire; Sina-primary DXY with >2m delay also must not fire
+  const engine2 = new AlertEngine()
+  engine2.evaluate([tnxRule, dxyRule], {
+    [us10y.id]: delayedQuote(us10y, 4.4, t0 - 15 * 60_000, 'Yahoo Finance'),
+    [dxy.id]: delayedQuote(dxy, 104.5, t0 - 5 * 60_000, '新浪财经'),
+  }, t0, false)
+  assert.equal(engine2.evaluate([tnxRule, dxyRule], {
+    [us10y.id]: delayedQuote(us10y, 4.6, t1 - 26 * 60_000, 'Yahoo Finance'),
+    [dxy.id]: delayedQuote(dxy, 105.5, t1 - 5 * 60_000, '新浪财经'),
+  }, t1, false).length, 0)
+  assert.equal(engine2.evaluate([tnxRule], {
+    [us10y.id]: delayedQuote(us10y, 4.6, t1 - 15 * 60_000, 'Yahoo Finance', 'closed'),
+  }, t1, false).length, 0)
+})
+
+test('clearReadAlerts removes only read alerts and bumps alertsRevision, panelSide validates, and sortWatchlist is non-destructive', async t => {
+  const cfg = defaultConfig()
+  cfg.panelSide = 'left'
+  assert.equal(validateConfig(JSON.parse(JSON.stringify(cfg))).panelSide, 'left')
+  assert.throws(() => validateConfig({ ...cfg, panelSide: 'top' }), /显示设置/)
+
+  const inst = cfg.instruments.find(i => i.id === 'cn:sh000001')!
+  cfg.alerts = [{ ...rule, instrumentId: inst.id, cooldownMinutes: 1 }]
+  let time = now, price = 100
+  const e = new RadarEngine(memoryStore(cfg), { quotes: async list => list.map(i => quote(price, time, i)), series: async () => [] }, () => time)
+  t.after(() => e.dispose())
+  await e.refresh(true)
+  time += 15_000; price = 115
+  const s1 = await e.refresh(true)
+  time += 15_000; price = 100; await e.refresh(true)
+  time += 60_000; price = 115
+  const s2 = await e.refresh(true)
+  await e.acknowledgeAlerts([s1.alerts[0].id])
+  const cleared = await e.clearReadAlerts()
+  assert.equal(cleared.alerts.length, 1)
+  assert.equal(cleared.alerts[0].id, s2.alerts[0].id)
+  assert.ok((cleared.alertsRevision ?? 0) > (s2.alertsRevision ?? 0))
+
+  // Non-destructive watchlist sorting
+  const a = { ...cn, costPrice: 100, shares: 10 }
+  const b = { ...us, costPrice: 100, shares: 10 }
+  const c = gold
+  const orig = [a, b, c]
+  const qs = {
+    [a.id]: { ...quote(105, now, a), changePercent: 2 },
+    [b.id]: { ...quote(120, now, b), changePercent: 5 },
+    [c.id]: { ...quote(98, now, c), changePercent: -1 },
+  }
+  assert.deepEqual(sortWatchlist(orig, qs, 'pct-desc').map(i => i.id), [b.id, a.id, c.id])
+  assert.deepEqual(sortWatchlist(orig, qs, 'pct-asc').map(i => i.id), [c.id, a.id, b.id])
+  assert.deepEqual(sortWatchlist(orig, qs, 'pnl-desc', { usdCnh: 7.2 }).map(i => i.id), [b.id, a.id, c.id])
+  assert.deepEqual(sortWatchlist(orig, qs, 'pnl-desc', { usdCnh: 7.2 }, true).map(i => i.id), [a.id, b.id, c.id])
+  assert.deepEqual(orig.map(i => i.id), [a.id, b.id, c.id], 'original config order untouched')
 })

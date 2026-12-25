@@ -1,4 +1,5 @@
-import { fetchFeed, MAX_NBS_FEED_BYTES, NBS_FEED } from './market-events.ts'
+import { fetchFeed } from './market-events.ts'
+import { loadNbsRss, raceAbort } from './nbs-rss.ts'
 import type { EconomicIndicator, EconomicIndicatorId, EconomicIndicatorsResult } from './types.ts'
 
 const SERIES = { payroll: 'CES0000000001', cpi: 'CUUR0000SA0' } as const
@@ -153,13 +154,15 @@ export class EconomicIndicatorsFeed {
 
   constructor(private signal: AbortSignal, private fetcher: typeof fetch = fetch, private now = Date.now) {}
 
-  load(): Promise<EconomicIndicatorsResult> {
+  load(signal?: AbortSignal): Promise<EconomicIndicatorsResult> {
+    if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
     const now = this.now()
     const hit = INDICATOR_IDS.map(id => this.cached.get(id)).filter(entry => entry && now < entry.expires)
     if (hit.length === INDICATOR_IDS.length) {
       return Promise.resolve({ indicators: hit.map(entry => entry!.value), unavailable: [] })
     }
-    return this.pending ??= this.refresh().finally(() => { this.pending = undefined })
+    const request = this.pending ??= this.refresh().finally(() => { this.pending = undefined })
+    return raceAbort(request, signal)
   }
 
   private async refresh(): Promise<EconomicIndicatorsResult> {
@@ -170,7 +173,7 @@ export class EconomicIndicatorsFeed {
     })
     const fetchedAt = new Date(now).toISOString()
     let nbsPromise: Promise<Partial<Record<'cn_pmi' | 'cn_cpi', EconomicIndicator>>> | null = null
-    const loadNbs = () => nbsPromise ??= fetchFeed(this.fetcher, NBS_FEED, this.signal, MAX_NBS_FEED_BYTES).then(xml => parseNbsEconomicIndicators(xml, fetchedAt))
+    const loadNbs = () => nbsPromise ??= loadNbsRss(this.fetcher, this.signal, this.now).then(xml => parseNbsEconomicIndicators(xml, fetchedAt))
     const results = await Promise.allSettled(missing.map(async id => {
       if (id === 'cn_pmi' || id === 'cn_cpi') {
         const parsed = await loadNbs()

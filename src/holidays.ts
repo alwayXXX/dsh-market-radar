@@ -5,6 +5,9 @@ const CN_HOLIDAYS = new Set([
   '2026-01-01', '2026-01-02', '2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19', '2026-02-20', '2026-02-23',
   '2026-04-06', '2026-05-01', '2026-05-04', '2026-05-05', '2026-06-19', '2026-09-25', '2026-10-01', '2026-10-02',
   '2026-10-05', '2026-10-06', '2026-10-07',
+  '2027-01-01', '2027-02-05', '2027-02-08', '2027-02-09', '2027-02-10', '2027-02-11', '2027-02-12',
+  '2027-04-05', '2027-05-03', '2027-05-04', '2027-05-05', '2027-06-09', '2027-09-15',
+  '2027-10-01', '2027-10-04', '2027-10-05', '2027-10-06', '2027-10-07',
 ])
 
 const HK_HOLIDAYS = new Set([
@@ -23,7 +26,7 @@ const US_HOLIDAYS = new Set([
 ])
 const US_HALF_DAYS = new Set(['2026-11-27', '2026-12-24', '2027-11-26'])
 
-export const CALENDAR_COVERAGE = { cn: [2026], hk: [2026, 2027], us: [2026, 2027] } as const
+export const CALENDAR_COVERAGE = { cn: [2026, 2027], hk: [2026, 2027], us: [2026, 2027] } as const
 
 export function marketHolidayState(market: Market, dateStr: string, minute: number): 'holiday' | 'half-day' | null {
   if (market === 'cn') return CN_HOLIDAYS.has(dateStr) ? 'holiday' : null

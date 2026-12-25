@@ -13,7 +13,7 @@ interface HostToolContext extends Context {
         schema: Record<string, unknown>
         render: (args: unknown, value: { markdown: string }) => { type: 'text'; text: string }[]
       }
-      execute: (args: Record<string, unknown>) => Promise<{ markdown: string }>
+      execute: (args: Record<string, unknown>, exec?: { signal?: AbortSignal }) => Promise<{ markdown: string }>
       presentCall?: (args: Record<string, unknown>) => { card: string; title: string; kind: string; rawInput?: string }
     }): () => void
   }
@@ -63,7 +63,8 @@ function formatEventsMarkdown(market: Market, eventsResult?: MarketEventsResult,
   return sections.join('\n\n') || '暂无市场事件与经济数据。'
 }
 
-export async function executeMarketRadarTool(engine: RadarEngine, args: Record<string, unknown>): Promise<{ markdown: string }> {
+export async function executeMarketRadarTool(engine: RadarEngine, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ markdown: string }> {
+  signal?.throwIfAborted()
   const action = args.action
   if (action === 'watchlist') {
     const snap = await engine.snapshot()
@@ -79,6 +80,31 @@ export async function executeMarketRadarTool(engine: RadarEngine, args: Record<s
     return { markdown: parts.join('\n\n') }
   }
 
+  if (action === 'alerts') {
+    const snap = await engine.snapshot()
+    const rules = snap.config.alerts
+    const enabledCount = rules.filter(r => r.enabled).length
+    const ruleLines = rules.map(rule => {
+      const inst = snap.config.instruments.find(i => i.id === rule.instrumentId)
+      const label = inst ? `${inst.name}（${inst.symbol}）` : rule.instrumentId
+      const cond = rule.kind === 'above' ? `价格 ≥ ${rule.value}`
+        : rule.kind === 'below' ? `价格 ≤ ${rule.value}`
+        : rule.kind === 'move_up' ? `当日涨幅 ≥ +${rule.value}%`
+        : rule.kind === 'move_down' ? `当日跌幅 ≥ -${rule.value}%`
+        : rule.kind === 'spread_above' ? `沪金价差 ≥ ${rule.value >= 0 ? '+' : ''}${rule.value} 元/克`
+        : rule.kind === 'spread_below' ? `沪金价差 ≤ ${rule.value >= 0 ? '+' : ''}${rule.value} 元/克`
+        : `|当日涨跌幅| ≥ ${rule.value}%`
+      return `- [${rule.enabled ? '启用' : '已停用'}] ${label}：${cond}（冷却 ${rule.cooldownMinutes} 分钟${rule.once ? '，一次性' : ''}）`
+    })
+    const unreadCount = snap.alerts.filter(a => !a.read).length
+    const alertLines = snap.alerts.map(a => `- [${a.read ? '已读' : '未读'}] ${a.text}（${a.at}）`)
+    const sections = [
+      `### 提醒规则（共 ${rules.length} 条，启用 ${enabledCount} 条）\n${ruleLines.length ? ruleLines.join('\n') : '- 尚未设置提醒规则'}`,
+      `### 最近触发提醒（共 ${snap.alerts.length} 条，未读 ${unreadCount} 条）\n${alertLines.length ? alertLines.join('\n') : '- 近期暂无触发提醒'}`,
+    ]
+    return { markdown: sections.join('\n\n') }
+  }
+
   if (action === 'quote') {
     const market = args.market as Market
     const symbol = typeof args.symbol === 'string' ? args.symbol.trim() : ''
@@ -86,7 +112,7 @@ export async function executeMarketRadarTool(engine: RadarEngine, args: Record<s
     const range = typeof args.range === 'string' ? args.range as ChartRange : undefined
     if (range !== undefined && !VALID_RANGES.has(range)) throw new Error('不支持的走势时间范围')
     const snap = await engine.snapshot()
-    const { quote, series } = await engine.queryInstrument(market, symbol, range)
+    const { quote, series } = await engine.queryInstrument(market, symbol, range, signal)
     const lines = [snapshotText([quote], { goldSpread: quote.instrument.market === 'gold' ? snap.goldSpread : undefined, hideHoldings: snap.config.hideHoldings })]
     const timeLabel = formatQuoteTime(quote.instrument, quote.asOf)
     if (timeLabel) lines.push(`源站本地时间：${timeLabel}`)
@@ -96,7 +122,8 @@ export async function executeMarketRadarTool(engine: RadarEngine, args: Record<s
 
   if (action === 'events') {
     const market = (VALID_MARKETS.has(args.market as Market) ? args.market : 'us') as Market
-    const [eventsRes, econRes] = await Promise.allSettled([engine.marketEvents(market), engine.economicIndicators()])
+    const [eventsRes, econRes] = await Promise.allSettled([engine.marketEvents(market, signal), engine.economicIndicators(signal)])
+    signal?.throwIfAborted()
     const eventsResult = eventsRes.status === 'fulfilled' ? eventsRes.value : undefined
     const economicResult = econRes.status === 'fulfilled' ? econRes.value : undefined
     if (!eventsResult && !economicResult) throw new Error('暂时无法读取市场事件与经济数据')
@@ -116,7 +143,9 @@ export async function executeMarketRadarTool(engine: RadarEngine, args: Record<s
     sections.push(quotes.length ? snapshotText(quotes, { goldSpread: snap.goldSpread, hideHoldings: snap.config.hideHoldings }) : '当前范围暂无有效报价。')
     if (compareRange && targetInsts.length) {
       const subset = targetInsts.slice(0, 6)
-      const perfSettled = await Promise.allSettled(subset.map(i => engine.series(i.id, compareRange)))
+      const omitted = targetInsts.length - subset.length
+      const perfSettled = await Promise.allSettled(subset.map(i => engine.series(i.id, compareRange, signal)))
+      signal?.throwIfAborted()
       const perfLines: string[] = []
       for (let idx = 0; idx < subset.length; idx++) {
         const res = perfSettled[idx]
@@ -125,7 +154,10 @@ export async function executeMarketRadarTool(engine: RadarEngine, args: Record<s
         const span = (pts[pts.length - 1].price - pts[0].price) / pts[0].price * 100
         perfLines.push(`- ${subset[idx].name}（${subset[idx].symbol}）：${compareRange} 区间涨跌 ${formatPercent(span)}（${pts.length} 点，${res.value.source}）`)
       }
-      if (perfLines.length) sections.push(`### 区间强弱对比（${compareRange}）\n${perfLines.join('\n')}`)
+      if (perfLines.length) {
+        if (omitted > 0) perfLines.push(`- 注：当前范围共 ${targetInsts.length} 只标的，区间强弱对比仅展示前 6 只，已省略其余 ${omitted} 只。`)
+        sections.push(`### 区间强弱对比（${compareRange}）\n${perfLines.join('\n')}`)
+      }
     }
     if (!snap.config.hideHoldings) {
       const portfolio = computePortfolioSummary(targetInsts, snap.quotes, snap.config.portfolioCurrency ?? 'CNY', snap.fxRates)
@@ -134,7 +166,8 @@ export async function executeMarketRadarTool(engine: RadarEngine, args: Record<s
         sections.push(`### 多币种持仓汇总（${portfolio.baseCurrency}）\n- 估算总市值：${formatMoney(portfolio.totalMarketValue)} ${portfolio.baseCurrency}；累计浮盈：${portfolio.totalPnl >= 0 ? '+' : ''}${formatMoney(portfolio.totalPnl)} ${portfolio.baseCurrency}（${formatPercent(portfolio.totalReturnPercent)}）；市场权重：${weights || '—'}`)
       }
     }
-    const [usEventsRes, cnEventsRes, econRes] = await Promise.allSettled([engine.marketEvents('us'), engine.marketEvents('cn'), engine.economicIndicators()])
+    const [usEventsRes, cnEventsRes, econRes] = await Promise.allSettled([engine.marketEvents('us', signal), engine.marketEvents('cn', signal), engine.economicIndicators(signal)])
+    signal?.throwIfAborted()
     const econ = econRes.status === 'fulfilled' ? econRes.value : undefined
     const usEv = usEventsRes.status === 'fulfilled' ? usEventsRes.value : undefined
     const cnEv = cnEventsRes.status === 'fulfilled' ? cnEventsRes.value : undefined
@@ -148,7 +181,7 @@ export async function executeMarketRadarTool(engine: RadarEngine, args: Record<s
     return { markdown: sections.join('\n\n') }
   }
 
-  throw new Error('无效的 action，应为 watchlist、quote、events 或 briefing')
+  throw new Error('无效的 action，应为 watchlist、quote、events、briefing 或 alerts')
 }
 
 export function registerMarketRadarTool(ctx: Context, engine: RadarEngine): void {
@@ -157,12 +190,12 @@ export function registerMarketRadarTool(ctx: Context, engine: RadarEngine): void
     if (!host.tools || typeof host.tools.register !== 'function') return
     host.effect(() => host.tools!.register({
       name: 'market_radar_query',
-      description: 'Read live or cached watchlist quotes, gold domestic/international spread (Au99.99 vs XAU), single symbol quotes and chart summaries (gold/cn/hk/us/fx), official NBS/Fed/BLS events and CN-US macro indicators, or assemble a full pre-market/post-market research briefing without modifying user settings.',
+      description: 'Read live or cached watchlist quotes, gold domestic/international spread (Au99.99 vs XAU), single symbol quotes and chart summaries (gold/cn/hk/us/fx), official NBS/Fed/BLS events and CN-US macro indicators, configured alert rules and recent alert history, or assemble a full pre-market/post-market research briefing without modifying user settings.',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
-          action: { type: 'string', enum: ['watchlist', 'quote', 'events', 'briefing'], description: 'Query type: watchlist summary, single symbol quote/chart, official events & macro indicators, or full cross-market research briefing.' },
+          action: { type: 'string', enum: ['watchlist', 'quote', 'events', 'briefing', 'alerts'], description: 'Query type: watchlist summary, single symbol quote/chart, official events & macro indicators, full cross-market research briefing, or alert rules & recent triggers.' },
           market: { type: 'string', enum: ['gold', 'cn', 'hk', 'us', 'fx'], description: 'Market identifier (required for quote; defaults to us for events).' },
           symbol: { type: 'string', maxLength: 40, description: 'Instrument symbol when action=quote (e.g. XAU, AU9999, sh600519, 00700, hkHSI, AAPL, .INX, USDCNH, DXY, US10Y).' },
           range: { type: 'string', enum: ['1d', '5d', '1m', '6m', 'ytd', '1y', '5y', 'max'], description: 'Optional chart range summary when action=quote.' },
@@ -180,7 +213,7 @@ export function registerMarketRadarTool(ctx: Context, engine: RadarEngine): void
         const raw = args?.symbol ? `${String(args.market ?? '')} ${String(args.symbol)}`.trim() : String(args?.action ?? 'watchlist')
         return { card: 'generic', title: '查询行情雷达', kind: 'read', rawInput: raw }
       },
-      execute: args => executeMarketRadarTool(engine, args),
+      execute: (args, exec) => executeMarketRadarTool(engine, args, (exec as { signal?: AbortSignal } | undefined)?.signal),
     }), 'market-radar agent query tool')
   })
 }

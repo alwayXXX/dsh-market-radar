@@ -54,6 +54,9 @@ jobs:
       - name: Run typecheck, tests, and build
         run: pnpm check
 
+      - name: Run package smoke gate
+        run: pnpm smoke:package
+
       - name: Pack tarball and SHA256
         run: |
           mkdir -p release-assets

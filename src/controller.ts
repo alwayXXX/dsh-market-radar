@@ -168,6 +168,10 @@ export class RadarController {
     try { this.accept(await this.api.acknowledgeAlerts(ids)) }
     catch (error) { this.patch({ error: error instanceof Error ? error.message : '无法标记提醒已读' }) }
   }
+  async clearReadAlerts(): Promise<void> {
+    try { this.accept(await this.api.clearReadAlerts()) }
+    catch (error) { this.patch({ error: error instanceof Error ? error.message : '无法清空已读提醒' }) }
+  }
   notify(notice: string): void {
     clearTimeout(this.noticeTimer)
     this.patch({ notice })

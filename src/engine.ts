@@ -5,6 +5,7 @@ import { closedReason, quoteStatus, usSession } from './market-time.ts'
 import { MarketEventFeed } from './market-events.ts'
 import { MarketEventPreviewer, type EventLlm } from './market-event-preview.ts'
 import { EconomicIndicatorsFeed } from './economic-indicators.ts'
+import { raceAbort } from './nbs-rss.ts'
 import { PublicMarketProvider, sampledSeries, sanitizePoints, type MarketProvider } from './providers.ts'
 import { computeGoldSpread } from './snapshot.ts'
 import type { ConfigStore } from './storage.ts'
@@ -144,41 +145,47 @@ export class RadarEngine {
     if (!q) throw new Error('未找到该标的，请核对市场和代码')
     return q.instrument
   }
-  async queryInstrument(market: Market, rawSymbol: string, range?: ChartRange): Promise<{ quote: Quote; series?: PriceSeries }> {
+  private mergeSignal(signal?: AbortSignal): AbortSignal {
+    return signal ? AbortSignal.any([this.controller.signal, signal]) : this.controller.signal
+  }
+  async queryInstrument(market: Market, rawSymbol: string, range?: ChartRange, signal?: AbortSignal): Promise<{ quote: Quote; series?: PriceSeries }> {
+    signal?.throwIfAborted()
     await this.ready
+    signal?.throwIfAborted()
     const target = instrumentFor(market, rawSymbol)
     const cached = this.state.quotes[target.id]
+    const reqSignal = this.mergeSignal(signal)
     let quote: Quote
     if (cached && cached.status !== 'error' && this.now() - Date.parse(cached.receivedAt) < 30_000) {
       quote = structuredClone(cached)
     } else {
-      const [fetched] = await this.provider.quotes([target], this.controller.signal)
+      const [fetched] = await this.provider.quotes([target], reqSignal)
       if (!fetched) throw new Error('未找到该标的，请核对市场和代码')
       const saved = this.state.config.instruments.find(i => i.id === target.id)
       quote = saved ? { ...fetched, instrument: mergeSavedInstrument(fetched.instrument, saved) } : fetched
     }
     if (!range) return { quote }
     if (this.state.config.instruments.some(i => i.id === target.id)) {
-      return { quote, series: await this.series(target.id, range) }
+      return { quote, series: await this.series(target.id, range, signal) }
     }
     if (range === '1d') {
-      const points = await this.provider.series(quote.instrument, this.controller.signal)
+      const points = await this.provider.series(quote.instrument, reqSignal)
       const meta = intradayMeta(quote.instrument)
       return { quote, series: points.length ? { ...sampledSeries(quote.instrument, points, quote, this.now()), coverage: 'provider', source: meta.source, granularity: meta.granularity } : sampledSeries(quote.instrument, points, quote, this.now()) }
     }
     if (!this.provider.history) return { quote }
-    const data = await this.provider.history(quote.instrument, range, this.controller.signal)
+    const data = await this.provider.history(quote.instrument, range, reqSignal)
     return { quote, series: { ...sampledSeries(quote.instrument, data.points, quote, this.now()), range, coverage: 'provider', source: data.source, granularity: data.granularity, note: data.note } }
   }
-  marketEvents(market: Market) {
+  marketEvents(market: Market, signal?: AbortSignal) {
     if (!['gold', 'cn', 'hk', 'us', 'fx'].includes(market)) throw new Error('无效的市场')
-    return this.marketEventFeed.load(market === 'cn' ? 'cn' : 'us')
+    return this.marketEventFeed.load(market === 'cn' ? 'cn' : 'us', signal)
   }
   marketEventPreview(market: Market, url: string) {
     if (!['gold', 'cn', 'hk', 'us', 'fx'].includes(market)) throw new Error('无效的市场')
     return this.eventPreviewer.preview(market === 'cn' ? 'cn' : 'us', url)
   }
-  economicIndicators() { return this.economicFeed.load() }
+  economicIndicators(signal?: AbortSignal) { return this.economicFeed.load(signal) }
   async economicIndicatorPreview(id: EconomicIndicatorId, fetchedAt: string) {
     if (!['cn_pmi', 'cn_cpi', 'payroll', 'cpi'].includes(id)) throw new Error('经济指标无效')
     const { indicators } = await this.economicFeed.load()
@@ -205,6 +212,15 @@ export class RadarEngine {
       return alert
     })
     if (changed) this.state.alertsRevision!++
+    return this.snapshot()
+  }
+  async clearReadAlerts(): Promise<RadarSnapshot> {
+    await this.ready
+    const next = this.state.alerts.filter(alert => !alert.read)
+    if (next.length !== this.state.alerts.length) {
+      this.state.alerts = next
+      this.state.alertsRevision!++
+    }
     return this.snapshot()
   }
   private instrumentsKey(): string { return this.state.config.instruments.map(i => i.id).join(',') }
@@ -331,8 +347,10 @@ export class RadarEngine {
     const q = this.state.quotes[id]
     if (q) this.state.quotes[id] = { ...q, status: 'error', error: error.slice(0, 150) }
   }
-  async series(id: string, range: ChartRange = '1d'): Promise<PriceSeries> {
+  async series(id: string, range: ChartRange = '1d', signal?: AbortSignal): Promise<PriceSeries> {
+    signal?.throwIfAborted()
     await this.ready
+    signal?.throwIfAborted()
     if (!['1d', '5d', '1m', '6m', 'ytd', '1y', '5y', 'max'].includes(range)) throw new Error('不支持该走势时间范围')
     const i = this.state.config.instruments.find(i => i.id === id) ?? BENCHMARK_INSTRUMENTS.find(b => b.id === id)
     if (!i) throw new Error('标的不在自选中')
@@ -340,12 +358,12 @@ export class RadarEngine {
     const cached = this.history.get(key)
     if (cached && cached.series.coverage !== 'sampled' && this.now() - cached.at < (range === '1d' || range === '5d' ? 60_000 : 600_000)) return structuredClone(cached.series)
     const pending = this.seriesPending.get(key)
-    if (pending) return pending.then(result => structuredClone(result))
+    if (pending) return raceAbort(pending, signal).then(result => structuredClone(result))
     const request = this.loadSeries(i, id, range, key).finally(() => {
       if (this.seriesPending.get(key) === request) this.seriesPending.delete(key)
     })
     this.seriesPending.set(key, request)
-    return request.then(result => structuredClone(result))
+    return raceAbort(request, signal).then(result => structuredClone(result))
   }
   private async loadSeries(i: Instrument, id: string, range: ChartRange, key: string): Promise<PriceSeries> {
     const fallback = sampledSeries(i, this.samples.get(id) ?? [], this.state.quotes[id], this.now())

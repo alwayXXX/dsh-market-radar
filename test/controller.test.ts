@@ -8,7 +8,7 @@ function apiFixture() {
   const api: RadarApi = {
     snapshot: async () => structuredClone(snapshot),
     save: async config => { snapshot = { ...snapshot, config: { ...structuredClone(config), revision: snapshot.config.revision + 1 } }; return structuredClone(snapshot) },
-    resolve: async () => { throw new Error('unused') }, candidates: async () => [], acknowledgeAlerts: async () => structuredClone(snapshot), series: async () => { throw new Error('unused') },
+    resolve: async () => { throw new Error('unused') }, candidates: async () => [], acknowledgeAlerts: async () => structuredClone(snapshot), clearReadAlerts: async () => structuredClone(snapshot), series: async () => { throw new Error('unused') },
     marketEvents: async () => ({ events: [], unavailable: [] }), marketEventPreview: async () => ({ summary: '', outlook: '' }), economicIndicators: async () => ({ indicators: [], unavailable: [] }), economicIndicatorPreview: async () => ({ summary: '', outlook: '' }), refresh: async () => structuredClone(snapshot), visibility: async () => {},
   }
   return { api, read: () => structuredClone(snapshot) }
@@ -257,4 +257,22 @@ test('refresh settling before an overlapping save keeps busy true until save com
   releaseSave(read())
   await pendingSave
   assert.equal(controller.getSnapshot().busy, false)
+})
+
+test('clearReadAlerts updates controller state and prevents stale polls from restoring cleared alerts', async t => {
+  const { api, read } = apiFixture()
+  const readEvent = { id: 'r-1', ruleId: 'r', instrumentId: 'gold:XAU', text: '已读', at: '2026-11-16T00:00:00Z', read: true }
+  const unreadEvent = { id: 'u-1', ruleId: 'r', instrumentId: 'gold:XAU', text: '未读', at: '2026-11-16T00:01:00Z' }
+  const old = { ...read(), alerts: [unreadEvent, readEvent], alertsRevision: 2 }
+  api.snapshot = async () => structuredClone(old)
+  const controller = new RadarController(api)
+  t.after(() => controller.dispose())
+  await controller.poll()
+  let release: (value: RadarSnapshot) => void = () => {}
+  api.snapshot = () => new Promise(resolve => { release = resolve })
+  const pending = controller.poll()
+  api.clearReadAlerts = async () => ({ ...old, alerts: [unreadEvent], alertsRevision: 3 })
+  await controller.clearReadAlerts()
+  release(old); await pending
+  assert.deepEqual(controller.getSnapshot().snapshot.alerts.map(a => a.id), ['u-1'])
 })

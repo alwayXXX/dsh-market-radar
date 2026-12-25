@@ -37,7 +37,9 @@ export function parseSinaFallbackQuotes(body: string, instruments: Instrument[],
       if (f.length < 32 || !f[0]?.trim()) return []
       const price = positive(f[3])
       if (price === null) return []
-      const instrument: Instrument = { ...i, name: f[0].replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80) }
+      const name = f[0].replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80)
+      const unit = i.unit === '股' && (/^(?:sh5[168]|sz15)\d{4}$/.test(i.symbol) || /etf/i.test(name)) ? '份' : i.unit
+      const instrument: Instrument = { ...i, name, unit }
       return [buildQuote(instrument, price, positive(f[2]), '新浪财经（备用源）', sourceTime(`${f[30]} ${f[31]}`, 'Asia/Shanghai'), now)]
     }
     if (i.market === 'hk') {
@@ -45,14 +47,17 @@ export function parseSinaFallbackQuotes(body: string, instruments: Instrument[],
       const price = positive(f[6])
       if (price === null) return []
       const rawName = (f[1] || f[0] || i.name).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80)
+      const unit = i.unit === '股' && /etf/i.test(rawName) ? '份' : i.unit
       const timeRaw = f[18]?.length === 5 ? `${f[18]}:00` : f[18]
-      return [buildQuote({ ...i, name: rawName }, price, positive(f[3]), '新浪财经（备用源）', sourceTime(`${f[17]} ${timeRaw}`, 'Asia/Shanghai'), now)]
+      return [buildQuote({ ...i, name: rawName, unit }, price, positive(f[3]), '新浪财经（备用源）', sourceTime(`${f[17]} ${timeRaw}`, 'Asia/Shanghai'), now)]
     }
     if (i.market === 'us') {
       if (f.length < 27 || !f[0]?.trim()) return []
       const price = positive(f[1])
       if (price === null) return []
-      return [buildQuote({ ...i, name: f[0].replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80) }, price, positive(f[26]), '新浪财经（备用源）', sourceTime(f[3], 'Asia/Shanghai'), now)]
+      const name = f[0].replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80)
+      const unit = i.unit === '股' && /etf/i.test(name) ? '份' : i.unit
+      return [buildQuote({ ...i, name, unit }, price, positive(f[26]), '新浪财经（备用源）', sourceTime(f[3], 'Asia/Shanghai'), now)]
     }
     return []
   })
@@ -95,14 +100,14 @@ export function parseTencent(body: string, instruments: Instrument[], now = Date
     return [buildQuote(instrument, price, previousClose, '腾讯财经', asOf, now)]
   })
 }
-export function parseSinaDxy(body: string, i: Instrument, now = Date.now()): Quote | null {
+export function parseSinaDxy(body: string, i: Instrument, now = Date.now(), source = '新浪财经'): Quote | null {
   const match = /\bvar\s+hq_str_DINIW="([^"\r\n]*)"\s*;/.exec(body)
   if (!match) return null
   const f = match[1].split(',')
   if (f.length < 11) return null
   const price = positive(f[1])
   if (price === null) return null
-  return buildQuote(i, price, positive(f[5]), '新浪财经（备用源）', sourceTime(`${f[10]} ${f[0]}`, 'Asia/Shanghai'), now)
+  return buildQuote(i, price, positive(f[5]), source, sourceTime(`${f[10]} ${f[0]}`, 'Asia/Shanghai'), now)
 }
 export function parseSinaFxRate(body: string, symbol: 'USDCNH' | 'USDCNY' | 'HKDCNY' = 'USDCNH'): { rate: number; asOf: string | null } | null {
   const key = symbol === 'USDCNH' ? 'fx_susdcnh' : symbol === 'USDCNY' ? 'fx_susdcny' : 'fx_shkdcny'
@@ -277,14 +282,14 @@ export function yahooSymbol(i: Instrument): string | null {
   if (/^[A-Z][A-Z0-9-]*\.[A-Z]{1,3}$/.test(i.symbol)) return i.symbol.replace('.', '-')
   return null
 }
-export function parseYahooQuote(raw: unknown, i: Instrument, symbol: string, now = Date.now()): Quote | null {
+export function parseYahooQuote(raw: unknown, i: Instrument, symbol: string, now = Date.now(), source = 'Yahoo Finance'): Quote | null {
   const meta = (raw as { chart?: { result?: Array<{ meta?: YahooChartMeta }> } })?.chart?.result?.[0]?.meta
   if (meta?.symbol?.toUpperCase() !== symbol.toUpperCase() || meta.currency !== 'USD' || !YAHOO_ZONES.has(meta.exchangeTimezoneName ?? '')) return null
   const price = positiveValue(meta.regularMarketPrice)
   if (price === null) return null
   const previousClose = positiveValue(meta.previousClose) ?? positiveValue(meta.chartPreviousClose)
   const asOf = typeof meta.regularMarketTime === 'number' && Number.isFinite(meta.regularMarketTime) ? new Date(meta.regularMarketTime * 1000).toISOString() : null
-  return buildQuote(i, price, previousClose, 'Yahoo Finance', asOf, now)
+  return buildQuote(i, price, previousClose, source, asOf, now)
 }
 export function parseYahooSeries(raw: unknown, symbol: string, daily: boolean): PricePoint[] {
   const result = (raw as { chart?: { result?: Array<{ meta?: YahooChartMeta; timestamp?: unknown[]; indicators?: { quote?: Array<{ close?: unknown[] }> } }> } })?.chart?.result?.[0]
@@ -366,45 +371,47 @@ export class PublicMarketProvider implements MarketProvider {
       return parseSina(body, instruments, this.now())
     }
     if (market === 'fx') {
-      const cnyFx = instruments.filter(i => i.symbol === 'USDCNH' || i.symbol === 'USDCNY')
-      const macroFx = instruments.filter(i => yahooSymbol(i) !== null)
+      const sinaFx = instruments.filter(i => i.symbol === 'USDCNH' || i.symbol === 'USDCNY' || i.symbol === 'DXY')
+      const yahooOnlyFx = instruments.filter(i => i.symbol !== 'DXY' && yahooSymbol(i) !== null)
+      const dxyInst = sinaFx.find(i => i.symbol === 'DXY')
       const quotes: Quote[] = []
       let firstError: unknown
-      if (cnyFx.length) {
+      let needDxyFallback = false
+      if (sinaFx.length) {
         try {
-          const codes = [...new Set([...cnyFx.map(i => i.symbol === 'USDCNH' ? 'fx_susdcnh' : 'fx_susdcny'), 'fx_susdcnh', 'fx_shkdcny'])]
+          const cnyFx = sinaFx.filter(i => i.symbol !== 'DXY')
+          const codes = [...new Set([...cnyFx.map(i => i.symbol === 'USDCNH' ? 'fx_susdcnh' : 'fx_susdcny'), ...(dxyInst ? ['DINIW'] : []), 'fx_susdcnh', 'fx_shkdcny'])]
           const body = await this.text(`https://hq.sinajs.cn/list=${codes.join(',')}`, signal)
           this.recordFx(body)
-          quotes.push(...parseSina(body, cnyFx, this.now()))
+          if (cnyFx.length) quotes.push(...parseSina(body, cnyFx, this.now()))
+          if (dxyInst) {
+            const dxyQ = parseSinaDxy(body, dxyInst, this.now(), '新浪财经')
+            if (dxyQ) quotes.push(dxyQ)
+            else needDxyFallback = true
+          }
         } catch (error) {
-          const usdcny = cnyFx.find(i => i.symbol === 'USDCNY')
-          let recovered = false
-          if (!signal.aborted && usdcny) {
+          if (signal.aborted) throw error
+          firstError ??= error
+          if (dxyInst) needDxyFallback = true
+          const usdcny = sinaFx.find(i => i.symbol === 'USDCNY')
+          if (usdcny) {
             const fbBody = await this.text('https://qt.gtimg.cn/q=whUSDCNY', signal).catch(() => '')
             const fbQuote = fbBody ? parseTencentUsdcnyFallback(fbBody, usdcny, this.now()) : null
-            if (fbQuote) { quotes.push(fbQuote); recovered = true; if (cnyFx.length > 1) firstError ??= error }
-          }
-          if (!recovered) {
-            if (signal.aborted || !macroFx.length) throw error
-            firstError ??= error
+            if (fbQuote) quotes.push(fbQuote)
           }
         }
       }
-      if (macroFx.length) {
-        const settled = await Promise.allSettled(macroFx.map(async i => {
-          const symbol = yahooSymbol(i)!
-          try {
-            const raw = await this.text(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1d&interval=5m`, signal)
-            const q = parseYahooQuote(JSON.parse(raw), i, symbol, this.now())
-            if (q) return q
-            throw new Error('Yahoo 行情返回为空')
-          } catch (error) {
-            if (signal.aborted || i.symbol !== 'DXY') throw error
-            const body = await this.text('https://hq.sinajs.cn/list=DINIW', signal)
-            const q = parseSinaDxy(body, i, this.now())
-            if (q) return q
-            throw error
-          }
+      const yahooJobs: Array<{ inst: Instrument; source: string }> = [
+        ...yahooOnlyFx.map(inst => ({ inst, source: 'Yahoo Finance' })),
+        ...(dxyInst && needDxyFallback ? [{ inst: dxyInst, source: 'Yahoo Finance（备用源）' }] : []),
+      ]
+      if (yahooJobs.length) {
+        const settled = await Promise.allSettled(yahooJobs.map(async ({ inst, source }) => {
+          const symbol = yahooSymbol(inst)!
+          const raw = await this.text(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1d&interval=5m`, signal)
+          const q = parseYahooQuote(JSON.parse(raw), inst, symbol, this.now(), source)
+          if (q) return q
+          throw new Error('Yahoo 行情返回为空')
         }))
         for (const res of settled) {
           if (res.status === 'fulfilled') quotes.push(res.value)

@@ -139,6 +139,7 @@ export interface RadarConfig {
   carousel?: boolean
   carouselIntervalSeconds?: number
   defaultCompare?: Record<string, string>
+  panelSide?: 'right' | 'left'
 }
 export interface SourceDiagnostic {
   market: Market
@@ -169,6 +170,7 @@ export interface RadarApi {
   resolve(market: Market, symbol: string): Promise<Instrument>
   candidates(symbol: string): Promise<Instrument[]>
   acknowledgeAlerts(ids: string[]): Promise<RadarSnapshot>
+  clearReadAlerts(): Promise<RadarSnapshot>
   series(instrumentId: string, range?: ChartRange): Promise<PriceSeries>
   marketEvents(market: Market): Promise<MarketEventsResult>
   marketEventPreview(market: Market, url: string): Promise<MarketEventPreview>

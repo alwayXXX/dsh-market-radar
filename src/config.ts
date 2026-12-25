@@ -107,6 +107,7 @@ export function migrateConfig(raw: unknown): { config: RadarConfig; migratedFrom
   if (new Set(alerts.map(a => a.id)).size !== alerts.length) throw new Error('提醒规则 ID 重复')
   if (typeof raw.hidden !== 'boolean' || !['red-up', 'green-up'].includes(raw.colorMode as string)) throw new Error('显示设置无效')
   if (raw.portfolioCurrency !== undefined && raw.portfolioCurrency !== 'CNY' && raw.portfolioCurrency !== 'USD') throw new Error('显示设置无效')
+  if (raw.panelSide !== undefined && raw.panelSide !== 'right' && raw.panelSide !== 'left') throw new Error('显示设置无效')
   if (raw.carouselIntervalSeconds !== undefined && (!Number.isInteger(raw.carouselIntervalSeconds) || (raw.carouselIntervalSeconds as number) < 5 || (raw.carouselIntervalSeconds as number) > 120)) throw new Error('轮播间隔须为 5–120 秒')
   let defaultCompare: Record<string, string> | undefined
   if (raw.defaultCompare !== undefined) {
@@ -138,6 +139,7 @@ export function migrateConfig(raw: unknown): { config: RadarConfig; migratedFrom
     ...(typeof raw.carousel === 'boolean' ? { carousel: raw.carousel } : {}),
     ...(typeof raw.carouselIntervalSeconds === 'number' ? { carouselIntervalSeconds: raw.carouselIntervalSeconds } : {}),
     ...(defaultCompare && Object.keys(defaultCompare).length ? { defaultCompare } : {}),
+    ...(raw.panelSide === 'left' || raw.panelSide === 'right' ? { panelSide: raw.panelSide } : {}),
   }
   return { config, ...(raw.version === 1 ? { migratedFrom: 1 } : {}) }
 }

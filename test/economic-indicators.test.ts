@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { EconomicIndicatorsFeed, parseBlsIndicator, parseFredIndicator } from '../src/economic-indicators.ts'
+import { MarketEventFeed } from '../src/market-events.ts'
 
 const payload = (seriesID: string, data: { year: string; period: string; value: string }[]) => JSON.stringify({ status: 'REQUEST_SUCCEEDED', Results: { series: [{ seriesID, data }] } })
 const fetched = '2026-11-23T12:00:00.000Z'
@@ -153,4 +154,52 @@ test('parseFredIndicator parses PAYEMS/CPIAUCNS CSV with missing months and fail
   assert.equal(res.indicators.length, 4)
   assert.equal(res.indicators.find(i => i.id === 'payroll')?.sourceName, '圣路易斯联储 FRED')
   assert.equal(res.indicators.find(i => i.id === 'cpi')?.sourceUrl, 'https://fred.stlouisfed.org/series/CPIAUCNS')
+})
+
+test('NBS RSS shared single-flight cache deduplicates concurrent events & indicators fetches and isolates caller abort', async () => {
+  let nbsCalls = 0
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const xml = `<?xml version="1.0" encoding="utf-8"?><rss><channel>
+    <item><title><![CDATA[2026年11月中国采购经理指数运行情况]]></title><link>https://www.stats.gov.cn/sj/zxfb/202611/t20261130_1965900.html</link><pubTime>2026-11-30 09:30:00</pubTime><description><![CDATA[2026年11月份，制造业采购经理指数（PMI）为49.4%，比上月下降0.4个百分点。${'补充说明。'.repeat(30)}]]></description></item>
+    <item><title><![CDATA[2026年10月份居民消费价格同比上涨0.7%]]></title><link>https://www.stats.gov.cn/sj/zxfb/202611/t20261109_1965800.html</link><pubTime>2026-11-09 09:30:00</pubTime><description></description></item>
+  </channel></rss>`
+  let clock = Date.parse('2026-12-01T00:00:00Z')
+  const sharedFetcher: typeof fetch = async input => {
+    const url = String(input)
+    if (url.includes('stats.gov.cn')) {
+      nbsCalls++
+      await gate
+      return new Response(xml)
+    }
+    return new Response('down', { status: 503 })
+  }
+  const eventsFeed = new MarketEventFeed(new AbortController().signal, sharedFetcher, () => clock)
+  const econFeed = new EconomicIndicatorsFeed(new AbortController().signal, sharedFetcher, () => clock)
+
+  const callerA = new AbortController()
+  const pA = eventsFeed.load('cn', callerA.signal)
+  const pB = econFeed.load()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(nbsCalls, 1, 'concurrent events + indicators share a single NBS RSS fetch')
+
+  // Aborting caller A must reject caller A without aborting caller B's shared fetch
+  callerA.abort()
+  await assert.rejects(pA, { name: 'AbortError' })
+  release()
+  const econRes = await pB
+  assert.equal(econRes.indicators.find(i => i.id === 'cn_pmi')?.value, 49.4)
+  assert.equal(nbsCalls, 1)
+
+  // Sequential events call within 15 min TTL hits shared NBS XML cache (0 extra fetch)
+  const evRes = await eventsFeed.load('cn')
+  assert.equal(evRes.events.length, 2)
+  assert.equal(nbsCalls, 1)
+
+  // After 15 min TTL expires, a new MarketEventFeed fetches fresh XML
+  clock += 15 * 60_000 + 1000
+  const freshEventsFeed = new MarketEventFeed(new AbortController().signal, sharedFetcher, () => clock)
+  const evRes2 = await freshEventsFeed.load('cn')
+  assert.equal(evRes2.events.length, 2)
+  assert.equal(nbsCalls, 2)
 })

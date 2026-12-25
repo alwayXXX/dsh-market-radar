@@ -75,7 +75,13 @@ export function Sparkline({ prices }: { prices: number[] }) {
   return <svg className={`mr-sparkline ${prices[prices.length - 1] >= prices[0] ? 'mr-up' : 'mr-down'}`} width="48" height="18" viewBox="0 0 48 18" aria-hidden="true"><path d={path}/></svg>
 }
 
-export function PriceChart({ series, instrument, comparison }: { series: PriceSeries; instrument: Instrument; comparison?: { instrument: Instrument; series: PriceSeries } }) {
+export interface ChartRefLine {
+  price: number
+  label: string
+  kind: 'cost' | 'alert'
+}
+
+export function PriceChart({ series, instrument, comparison, refLines }: { series: PriceSeries; instrument: Instrument; comparison?: { instrument: Instrument; series: PriceSeries }; refLines?: ChartRefLine[] }) {
   const [hover, setHover] = useState<number | null>(null)
   useEffect(() => { setHover(null) }, [comparison?.instrument.id, series.instrumentId, series.range])
   const primaryPoints = series.points
@@ -119,6 +125,25 @@ export function PriceChart({ series, instrument, comparison }: { series: PriceSe
     return { mode: 'single' as const, min, max, x, y, path, benchPath: '', isolated }
   }, [cmpPoints, primaryPoints, series.previousClose])
 
+  const periodStats = useMemo(() => {
+    if (!geometry || geometry.mode !== 'single' || primaryPoints.length < 2) return null
+    const first = primaryPoints[0].price, last = primaryPoints[primaryPoints.length - 1].price
+    if (!(first > 0)) return null
+    let high = -Infinity, low = Infinity
+    for (const p of primaryPoints) {
+      if (p.price > high) high = p.price
+      if (p.price < low) low = p.price
+    }
+    return { spanPct: (last - first) / first * 100, high, low }
+  }, [geometry, primaryPoints])
+  const visibleRefs = useMemo(() => {
+    if (!geometry || geometry.mode !== 'single' || !refLines?.length) return []
+    const inRange = refLines.filter(l => Number.isFinite(l.price) && l.price >= geometry.min && l.price <= geometry.max)
+    const cost = inRange.filter(l => l.kind === 'cost').slice(0, 1)
+    const alerts = inRange.filter(l => l.kind === 'alert').slice(0, 2)
+    return [...cost, ...alerts]
+  }, [geometry, refLines])
+
   if (!activeCount || !geometry) return <div className="mr-chart-empty">暂无走势数据<span>{series.error ?? (series.coverage === 'sampled' ? '行情更新后会记录有效采样。' : '此时间范围没有可用历史数据。')}</span></div>
   const index = Math.min(hover ?? activeCount - 1, activeCount - 1)
   const timesSource = cmpPoints ?? primaryPoints
@@ -139,6 +164,7 @@ export function PriceChart({ series, instrument, comparison }: { series: PriceSe
           <strong className={activeCmp.alphaPct >= 0 ? 'mr-up' : 'mr-down'}>超额 Δ {formatPercent(activeCmp.alphaPct)}</strong>
         </div>
       : <div className="mr-chart-reading"><span>{readingTime(activeSingle.time)}</span><strong>{formatPrice(activeSingle.price)}</strong><span>{instrument.currency}/{instrument.unit}</span></div>}
+    {periodStats && <div className="mr-chart-stats">区间涨跌 <strong className={periodStats.spanPct >= 0 ? 'mr-up' : 'mr-down'}>{formatPercent(periodStats.spanPct)}</strong> · 最高 {formatPrice(periodStats.high)} · 最低 {formatPrice(periodStats.low)}</div>}
     <svg viewBox="0 0 620 205" role="img" tabIndex={0} aria-label={`${instrument.name}价格走势，左右方向键查看数据点`} onKeyDown={e => {
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
       e.preventDefault(); setHover(Math.max(0, Math.min(activeCount - 1, index + (e.key === 'ArrowLeft' ? -1 : 1))))
@@ -161,6 +187,13 @@ export function PriceChart({ series, instrument, comparison }: { series: PriceSe
           </>
         : <>
             {series.previousClose !== null && <line x1="12" x2="608" y1={geometry.y(series.previousClose)} y2={geometry.y(series.previousClose)} className="mr-chart-close"/>}
+            {visibleRefs.map((refLine, idx) => {
+              const yPos = geometry.y(refLine.price)
+              return <g key={`${refLine.kind}:${refLine.price}:${idx}`}>
+                <line x1="12" x2="608" y1={yPos} y2={yPos} className={`mr-chart-ref mr-chart-ref-${refLine.kind}`}/>
+                <text x="606" y={yPos < 26 ? yPos + 11 : yPos - 3} textAnchor="end" className={`mr-chart-ref-label mr-chart-ref-${refLine.kind}`}>{refLine.label} {formatPrice(refLine.price)}</text>
+              </g>
+            })}
             <path d={geometry.path} className="mr-chart-line"/>
             {geometry.isolated.map(p => <circle key={p.time} cx={geometry.x(p.time)} cy={geometry.y(p.price)} r="3" className="mr-chart-dot"/>)}
           </>}
