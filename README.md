@@ -6,7 +6,7 @@ DeepSeek Harness（DSH）桌面端轻量跨市场行情与盯盘插件：底部�
 
 ## 安装
 
-要求 **DSH `>=0.2.1-rc.1 <0.4.0-0`**、**Node.js `>=24.9.0`**。在 DSH「插件」页直接搜索或本地安装 `.tgz`，或退出 DSH 后通过 CLI 安装：
+要求 **DSH `>=0.2.1-rc.1 <1.0.0-0`**、**Node.js `>=24.9.0`**。在 DSH「插件」页直接搜索或本地安装 `.tgz`，或退出 DSH 后通过 CLI 安装：
 
 ```powershell
 & '你的安装目录\resources\runtime\cli\bin\dsh.cmd' plugin --profile desktop add 'dsh-market-radar'
@@ -25,4 +25,4 @@ DeepSeek Harness（DSH）桌面端轻量跨市场行情与盯盘插件：底部�
 
 ## English
 
-Lightweight multi-market ticker and watchlist panel for DeepSeek Harness (`>=0.2.1-rc.1 <0.4.0-0`, Node `>=24.9.0`). Supports Gold (`XAU`/`AU9999` spread), CN/HK/US equities & indices, RMB FX, and `DXY`/`US10Y` with 1D–Max charts, cost/alert reference lines, benchmark overlay, multi-currency holdings, left/right docking, alerts (`Ctrl/Cmd+Shift+F9` mute/hide), CN/US macro indicators, and read-only `market_radar_query` (`watchlist`, `quote`, `events`, `briefing`, `alerts`). Direct keyless public feeds; local profile storage; informational only.
+Lightweight multi-market ticker and watchlist panel for DeepSeek Harness (`>=0.2.1-rc.1 <1.0.0-0`, Node `>=24.9.0`). Supports Gold (`XAU`/`AU9999` spread), CN/HK/US equities & indices, RMB FX, and `DXY`/`US10Y` with 1D–Max charts, cost/alert reference lines, benchmark overlay, multi-currency holdings, left/right docking, alerts (`Ctrl/Cmd+Shift+F9` mute/hide), CN/US macro indicators, and read-only `market_radar_query` (`watchlist`, `quote`, `events`, `briefing`, `alerts`). Direct keyless public feeds; local profile storage; informational only.
